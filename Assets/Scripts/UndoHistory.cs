@@ -81,6 +81,68 @@ public static class UndoHistory
             Steps.Remove(step);
     }
 
+    /// <summary>
+    /// Drops the steps a lock or unlock invalidated by replacing these bricks (see Sandbox.Remove).
+    /// A step that still has a hidden trashed model is kept, minus any stale entries.
+    /// </summary>
+    public static void ForgetBricks(IEnumerable<Brick> bricks)
+    {
+        if (bricks == null)
+            return;
+
+        var removed = new HashSet<Brick>();
+        foreach (Brick brick in bricks)
+        {
+            if (brick != null)
+                removed.Add(brick);
+        }
+        if (removed.Count == 0)
+            return;
+
+        for (int i = Steps.Count - 1; i >= 0; i--)
+        {
+            Step step = Steps[i];
+
+            // A trashed model is hidden, not destroyed: its step must survive so Undo can bring it back.
+            if (step.trashedRoot != null && !removed.Contains(step.trashedRoot))
+            {
+                step.poses.RemoveAll(pose => pose.brick == null || removed.Contains(pose.brick));
+                step.spawned.RemoveAll(brick => brick == null || removed.Contains(brick));
+                step.trashed.RemoveAll(brick => brick == null || removed.Contains(brick));
+                continue;
+            }
+
+            // A normal step that references a replaced brick is dropped whole: a partial move could leave
+            // the rest of the group behind.
+            bool stale = false;
+            foreach (var pose in step.poses)
+            {
+                if (pose.brick == null || removed.Contains(pose.brick))
+                {
+                    stale = true;
+                    break;
+                }
+            }
+            if (!stale)
+            {
+                foreach (Brick brick in step.spawned)
+                {
+                    if (brick == null || removed.Contains(brick))
+                    {
+                        stale = true;
+                        break;
+                    }
+                }
+            }
+
+            if (stale || step.poses.Count == 0 && step.spawned.Count == 0)
+            {
+                Forget(step); // a hidden trashed root that is no longer valid must not be left behind
+                Steps.RemoveAt(i);
+            }
+        }
+    }
+
     static void Push(Step step)
     {
         Steps.Add(step);
@@ -94,8 +156,12 @@ public static class UndoHistory
     // A step leaving the history: trashed bricks it was keeping are deleted for real.
     static void Forget(Step step)
     {
-        if (step.trashedRoot != null && !step.trashedRoot.gameObject.activeSelf)
+        if (step.trashedRoot == null || step.trashedRoot.gameObject.activeSelf)
+            return;
+        if (Application.isPlaying)
             Object.Destroy(step.trashedRoot.gameObject);
+        else
+            Object.DestroyImmediate(step.trashedRoot.gameObject);
     }
 
     /// <summary>Undoes the latest step that still applies. False if there was nothing to undo.</summary>

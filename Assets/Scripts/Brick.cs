@@ -430,12 +430,7 @@ public class Brick : MonoBehaviour
             }
 
             // Dropped into a trash can: it goes, along with everything it's carrying (they're its children).
-            if (TrashCan.Contains(transform.TransformPoint(_body.center)) && HoldsLockedBricks())
-            {
-                // Locked pieces can't be thrown away by accident; it's put down as usual instead.
-                Sandbox.Message("This model has locked pieces. Unlock them (X) before throwing it away");
-            }
-            else if (TrashCan.Contains(transform.TransformPoint(_body.center)))
+            if (TrashCan.Contains(transform.TransformPoint(_body.center)))
             {
                 var trashed = new List<Brick> { this };
                 foreach ((Brick carried, Transform _) in _carried)
@@ -529,7 +524,8 @@ public class Brick : MonoBehaviour
     /// <summary>
     /// Set when this brick isn't a single part but the carrier of a locked body: a rigid group of locked
     /// pieces collapsed into one object (see LockedBody). It has no part; the body gives it its shape,
-    /// grab boxes, and exposed connection points. It can't be recolored, duplicated, stored, or thrown away.
+    /// grab boxes, and exposed connection points. It can't be recolored, duplicated, or stored, but it can
+    /// be thrown away and brought back by Undo.
     /// </summary>
     public LockedBody Locked => _locked;
     public bool IsLockedBody => _locked != null;
@@ -678,19 +674,6 @@ public class Brick : MonoBehaviour
                 if (Connections.AreMated(mine, entry.connector) && (swapped ? visit(i, entry.tag) : visit(entry.tag, i)))
                     return true;
             }
-        }
-        return false;
-    }
-
-    // Whether this brick or anything it's carrying is locked.
-    bool HoldsLockedBricks()
-    {
-        if (IsSectionLocked)
-            return true;
-        foreach ((Brick carried, Transform _) in _carried)
-        {
-            if (carried != null && carried.IsSectionLocked)
-                return true;
         }
         return false;
     }
