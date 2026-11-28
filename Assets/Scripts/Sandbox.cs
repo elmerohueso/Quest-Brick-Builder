@@ -941,7 +941,7 @@ public class Sandbox : MonoBehaviour
     // X pointing at a locked piece previews that piece in green and unlocks only it on release. The press
     // decides the mode: pointing at a locked piece starts this, anywhere else does what X did before.
     bool _unlockPressed;      // the press belongs to the unlock feature, not ToggleLock
-    bool _unlockPreviewing;   // the press hit a locked piece, so X held follows the pointer and X up may commit
+    bool _unlockPreviewing;   // the press hit a locked piece, so X held follows the ball and X up may commit
     Brick _unlockBody;
     int _unlockPiece = -1;
     Brick _unlockBrick;
@@ -950,10 +950,11 @@ public class Sandbox : MonoBehaviour
     Transform _leftPointer;
 
     const float UnlockPreviewScale = 1.02f;
-    const float UnlockPointerLength = 5f;
+    const float UnlockPickRadius = 0.08f;
     const int IgnoreRaycastLayer = 2;
-    const int UnlockRayBufferSize = 32;
-    readonly RaycastHit[] _unlockHits = new RaycastHit[UnlockRayBufferSize];
+    const int UnlockOverlapBufferSize = 64;
+    readonly Collider[] _unlockOverlaps = new Collider[UnlockOverlapBufferSize];
+    readonly HashSet<Brick> _unlockSeen = new HashSet<Brick>();
     static readonly int UnlockColorId = Shader.PropertyToID("_Color");
     static readonly int UnlockBaseColorId = Shader.PropertyToID("_BaseColor");
     const string UnlockPreviewResource = "UnlockPreview";
@@ -981,8 +982,8 @@ public class Sandbox : MonoBehaviour
         SelectUnlockTarget(body, piece, brick);
     }
 
-    // X held: the preview follows the pointer. Moving onto another locked piece selects that one; leaving all
-    // locked pieces clears the preview, and releasing then cancels.
+    // X held: the preview follows the ball. Moving it near another locked piece selects that one; moving it
+    // away from all locked pieces clears the preview, and releasing then cancels.
     void HoldX()
     {
         if (!TryFindUnlockTarget(out Brick body, out int piece, out Brick brick)
@@ -994,8 +995,8 @@ public class Sandbox : MonoBehaviour
         SelectUnlockTarget(body, piece, brick);
     }
 
-    // X released: unlock the piece under the pointer now, or cancel if the pointer left the locked pieces. A
-    // press that started a preview never falls back to the old X action: that is the deliberate cancel.
+    // X released: unlock the piece near the ball now, or cancel if the ball left the locked pieces. A press
+    // that started a preview never falls back to the old X action: that is the deliberate cancel.
     void ReleaseX()
     {
         if (!_unlockPressed)
@@ -1155,53 +1156,66 @@ public class Sandbox : MonoBehaviour
         ClearUnlockPreview();
     }
 
-    // What the left controller's grab ball is pointing at: a locked body and the piece nearest the hit, or
-    // an individual locked brick. The first thing in the way decides: a loose brick, baseplate, menu, terrain
-    // or any other non-brick blocks the target, as does empty space.
+    // The nearest locked piece to the left controller's grab ball, within the ball's pick radius. The ball
+    // is the pointer: touch it to the piece. Loose bricks, the controller/grab colliders, menus and the
+    // preview itself are ignored.
     bool TryFindUnlockTarget(out Brick body, out int piece, out Brick brick)
     {
         body = null;
         piece = -1;
         brick = null;
-        Transform pointer = LeftPointer();
-        if (pointer == null)
+        Transform ball = LeftPointer();
+        if (ball == null)
             return false;
 
-        int count = Physics.RaycastNonAlloc(new Ray(pointer.position, pointer.forward), _unlockHits,
-                                           UnlockPointerLength, ~(1 << IgnoreRaycastLayer),
-                                           QueryTriggerInteraction.Ignore);
-        System.Array.Sort(_unlockHits, 0, count, RaycastDistance.Instance);
+        int count = Physics.OverlapSphereNonAlloc(ball.position, UnlockPickRadius, _unlockOverlaps,
+                                                 ~(1 << IgnoreRaycastLayer), QueryTriggerInteraction.Ignore);
+        float best = float.MaxValue;
+        _unlockSeen.Clear();
         for (int i = 0; i < count; i++)
         {
-            RaycastHit hit = _unlockHits[i];
-            if (hit.collider == null || IsIgnoredUnlockCollider(hit.collider))
+            Collider collider = _unlockOverlaps[i];
+            if (collider == null || IsIgnoredUnlockCollider(collider))
                 continue;
 
-            Brick hitBrick = hit.collider.GetComponentInParent<Brick>();
-            if (hitBrick == null || !hitBrick.isActiveAndEnabled)
-                return false; // a wall, a menu or other non-brick is in front of the model
+            Brick hitBrick = collider.GetComponentInParent<Brick>();
+            if (hitBrick == null || !hitBrick.isActiveAndEnabled || !_unlockSeen.Add(hitBrick))
+                continue;
+
             if (hitBrick.IsLockedBody)
             {
                 int nearest = LockedBody.NearestPiece(hitBrick.Locked.pieces,
-                                                      hitBrick.transform.InverseTransformPoint(hit.point));
+                                                      hitBrick.transform.InverseTransformPoint(ball.position));
                 if (nearest < 0)
-                    return false;
-                body = hitBrick;
-                piece = nearest;
-                return true;
+                    continue;
+                Vector3 centre = hitBrick.transform.TransformPoint(hitBrick.Locked.pieces[nearest].position);
+                float distance = (centre - ball.position).sqrMagnitude;
+                if (distance < best)
+                {
+                    best = distance;
+                    body = hitBrick;
+                    piece = nearest;
+                    brick = null;
+                }
             }
-            if (hitBrick.IsSectionLocked)
+            else if (hitBrick.IsSectionLocked)
             {
-                brick = hitBrick;
-                return true;
+                Vector3 point = collider.ClosestPoint(ball.position);
+                float distance = (point - ball.position).sqrMagnitude;
+                if (distance < best)
+                {
+                    best = distance;
+                    body = null;
+                    piece = -1;
+                    brick = hitBrick;
+                }
             }
-            return false; // a loose brick is in the way: the pointer isn't on a locked piece
         }
-        return false;
+        return body != null || brick != null;
     }
 
-    // Hand and controller colliders sit on the pointer and would block every model; the preview itself must
-    // never become the next target either.
+    // Hand and controller colliders sit around the ball and would contend with every model; the preview itself
+    // must never become the next target either.
     bool IsIgnoredUnlockCollider(Collider collider)
     {
         if (_unlockPreview != null && collider.transform.IsChildOf(_unlockPreview.transform))
@@ -1211,13 +1225,6 @@ public class Sandbox : MonoBehaviour
             || collider.GetComponentInParent<HandRef>() != null
             || collider.GetComponentInParent<OVRHand>() != null
             || collider.GetComponentInParent<GrabInteractor>() != null;
-    }
-
-    sealed class RaycastDistance : IComparer<RaycastHit>
-    {
-        public static readonly RaycastDistance Instance = new RaycastDistance();
-
-        public int Compare(RaycastHit a, RaycastHit b) => a.distance.CompareTo(b.distance);
     }
 
     // The left controller's grab ball, the sphere in front of the controller. The Interaction SDK menu ray
