@@ -107,8 +107,7 @@ public class Sandbox : MonoBehaviour
     void OnDisable()
     {
         CancelUnlockPreview();
-        _leftRay = null;
-        _leftRayController = null;
+        _leftPointer = null;
     }
 
     void Start()
@@ -942,16 +941,16 @@ public class Sandbox : MonoBehaviour
     // X pointing at a locked piece previews that piece in green and unlocks only it on release. The press
     // decides the mode: pointing at a locked piece starts this, anywhere else does what X did before.
     bool _unlockPressed;      // the press belongs to the unlock feature, not ToggleLock
-    bool _unlockPreviewing;   // the press hit a locked piece, so X held follows the ray and X up may commit
+    bool _unlockPreviewing;   // the press hit a locked piece, so X held follows the pointer and X up may commit
     Brick _unlockBody;
     int _unlockPiece = -1;
     Brick _unlockBrick;
     GameObject _unlockPreview;
     Material _unlockPreviewMaterial;
-    RayInteractor _leftRay;
-    IController _leftRayController;
+    Transform _leftPointer;
 
     const float UnlockPreviewScale = 1.02f;
+    const float UnlockPointerLength = 5f;
     const int IgnoreRaycastLayer = 2;
     const int UnlockRayBufferSize = 32;
     readonly RaycastHit[] _unlockHits = new RaycastHit[UnlockRayBufferSize];
@@ -982,7 +981,7 @@ public class Sandbox : MonoBehaviour
         SelectUnlockTarget(body, piece, brick);
     }
 
-    // X held: the preview follows the ray. Moving onto another locked piece selects that one; leaving all
+    // X held: the preview follows the pointer. Moving onto another locked piece selects that one; leaving all
     // locked pieces clears the preview, and releasing then cancels.
     void HoldX()
     {
@@ -995,8 +994,8 @@ public class Sandbox : MonoBehaviour
         SelectUnlockTarget(body, piece, brick);
     }
 
-    // X released: unlock the piece under the ray now, or cancel if the ray left the locked pieces. A press
-    // that started a preview never falls back to the old X action: that is the deliberate cancel.
+    // X released: unlock the piece under the pointer now, or cancel if the pointer left the locked pieces. A
+    // press that started a preview never falls back to the old X action: that is the deliberate cancel.
     void ReleaseX()
     {
         if (!_unlockPressed)
@@ -1156,20 +1155,21 @@ public class Sandbox : MonoBehaviour
         ClearUnlockPreview();
     }
 
-    // What the left ray is pointing at: a locked body and the piece nearest the hit, or an individual
-    // locked brick. The first thing in the way decides: a loose brick, baseplate, menu, terrain or any other
-    // non-brick blocks the target, as does empty space.
+    // What the left controller's grab ball is pointing at: a locked body and the piece nearest the hit, or
+    // an individual locked brick. The first thing in the way decides: a loose brick, baseplate, menu, terrain
+    // or any other non-brick blocks the target, as does empty space.
     bool TryFindUnlockTarget(out Brick body, out int piece, out Brick brick)
     {
         body = null;
         piece = -1;
         brick = null;
-        RayInteractor interactor = LeftRayInteractor();
-        if (interactor == null)
+        Transform pointer = LeftPointer();
+        if (pointer == null)
             return false;
 
-        int count = Physics.RaycastNonAlloc(interactor.Ray, _unlockHits, interactor.MaxRayLength,
-                                           ~(1 << IgnoreRaycastLayer), QueryTriggerInteraction.Ignore);
+        int count = Physics.RaycastNonAlloc(new Ray(pointer.position, pointer.forward), _unlockHits,
+                                           UnlockPointerLength, ~(1 << IgnoreRaycastLayer),
+                                           QueryTriggerInteraction.Ignore);
         System.Array.Sort(_unlockHits, 0, count, RaycastDistance.Instance);
         for (int i = 0; i < count; i++)
         {
@@ -1195,13 +1195,13 @@ public class Sandbox : MonoBehaviour
                 brick = hitBrick;
                 return true;
             }
-            return false; // a loose brick is in the way: the ray isn't pointing at a locked piece
+            return false; // a loose brick is in the way: the pointer isn't on a locked piece
         }
         return false;
     }
 
-    // Hand and controller colliders sit in front of the ray and would block every model; the preview itself
-    // must never become the next target either.
+    // Hand and controller colliders sit on the pointer and would block every model; the preview itself must
+    // never become the next target either.
     bool IsIgnoredUnlockCollider(Collider collider)
     {
         if (_unlockPreview != null && collider.transform.IsChildOf(_unlockPreview.transform))
@@ -1209,7 +1209,8 @@ public class Sandbox : MonoBehaviour
         return collider.GetComponentInParent<OVRCameraRig>() != null
             || collider.GetComponentInParent<ControllerRef>() != null
             || collider.GetComponentInParent<HandRef>() != null
-            || collider.GetComponentInParent<OVRHand>() != null;
+            || collider.GetComponentInParent<OVRHand>() != null
+            || collider.GetComponentInParent<GrabInteractor>() != null;
     }
 
     sealed class RaycastDistance : IComparer<RaycastHit>
@@ -1219,41 +1220,43 @@ public class Sandbox : MonoBehaviour
         public int Compare(RaycastHit a, RaycastHit b) => a.distance.CompareTo(b.distance);
     }
 
-    // The left controller's interaction ray, the same one the menus use. Null when it isn't available
-    // (controller not tracked, hand mode), in which case X behaves as it did before.
-    RayInteractor LeftRayInteractor()
+    // The left controller's grab ball, the sphere in front of the controller. The Interaction SDK menu ray
+    // is disabled while interacting with bricks, so the grab ball stays available for piece selection.
+    // Null when it isn't available (controller not tracked, hand mode), in which case X behaves as before.
+    Transform LeftPointer()
     {
-        if (_leftRay != null && _leftRayController != null
-            && _leftRay.isActiveAndEnabled && _leftRayController.IsConnected)
-        {
-            return _leftRay;
-        }
+        if (_leftPointer != null && _leftPointer.gameObject.activeInHierarchy)
+            return _leftPointer;
 
-        _leftRay = null;
-        _leftRayController = null;
-        foreach (RayInteractor interactor in FindObjectsByType<RayInteractor>(FindObjectsSortMode.None))
+        _leftPointer = null;
+        foreach (GrabInteractor grab in FindObjectsByType<GrabInteractor>(FindObjectsSortMode.None))
         {
-            if (!interactor.isActiveAndEnabled)
+            if (!grab.isActiveAndEnabled)
                 continue;
-            IController controller = ControllerOf(interactor);
+            ControllerRef controller = grab.GetComponentInParent<ControllerRef>();
             if (controller == null || controller.Handedness != Handedness.Left || !controller.IsConnected)
                 continue;
-            _leftRay = interactor;
-            _leftRayController = controller;
-            break;
+
+            Transform ball = FindGrabBall(grab);
+            if (ball != null && ball.gameObject.activeInHierarchy)
+            {
+                _leftPointer = ball;
+                break;
+            }
         }
-        return _leftRay;
+        return _leftPointer;
     }
 
-    // The controller behind a ray. ControllerRef can sit on a parent of the interactor, so look upwards and
-    // fall back to the selector's controller.
-    static IController ControllerOf(RayInteractor interactor)
+    // The grab location is normally a child called "ControllerGrabLocation"; fall back to its sphere collider.
+    static Transform FindGrabBall(GrabInteractor grab)
     {
-        ControllerRef controller = interactor.GetComponentInParent<ControllerRef>();
-        if (controller != null)
-            return controller;
-        ControllerSelector selector = interactor.GetComponentInChildren<ControllerSelector>(true);
-        return selector != null ? selector.Controller : null;
+        foreach (Transform child in grab.GetComponentsInChildren<Transform>(true))
+        {
+            if (child.name == "ControllerGrabLocation")
+                return child;
+        }
+        SphereCollider sphere = grab.GetComponentInChildren<SphereCollider>(true);
+        return sphere != null ? sphere.transform : null;
     }
 
     // X locks the loose pieces of a model into it (so they can't be knocked or pulled off), or, when the

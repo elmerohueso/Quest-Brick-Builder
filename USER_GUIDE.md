@@ -90,7 +90,7 @@ Big models stay fast and solid when they're **locked**: their pieces become one 
   holding it, it locks when you put it down.
 - **X again** (with nothing loose) unlocks the pieces you locked most recently. What comes loose flashes:
   green for a lone piece, yellow for pieces still joined together.
-- **Unlock one piece:** point the left controller ray at a locked piece and hold **X**. A green preview shows
+- **Unlock one piece:** point the left controller at a locked piece and hold **X**. A green preview shows
   which piece will come out; move the ray to choose another, or off the model to cancel. Release to unlock just
   that piece. A locked body must be put down first.
 - **Auto-lock** (on by default): pieces you've added to a model lock by themselves a few seconds after you let go.

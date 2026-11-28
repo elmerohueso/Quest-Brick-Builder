@@ -85,7 +85,8 @@ The owner is new to Unity, so give click-by-click editor instructions when Unity
   default asset (2,048 px over 50 m, flickering); `Sandbox.ApplyShadows` sets 3 m at startup and Settings > Shadows
   turns lights' shadows off/on.
 - Locked sections: `Brick.LockedSection` (0 = loose; numbers count up in the order locked, `Brick.NewestSection`).
-  The press decides: pointing the left ray at a locked piece starts an unlock preview (`Sandbox.PressX`/`HoldX`/
+  The press decides: pointing the left controller's grab ball (the sphere in front of the controller; the menu ray
+  is off while interacting with bricks) at a locked piece starts an unlock preview (`Sandbox.PressX`/`HoldX`/
   `ReleaseX`) and release unlocks only that piece; releasing off all locked pieces cancels and never falls back to
   `ToggleLock`. A locked body held in either hand shows "Put the model down to unlock a piece" and consumes the
   press. Otherwise X (`Sandbox.ToggleLock`) on the held model, else the one within 12 cm of the left controller
