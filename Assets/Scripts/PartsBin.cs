@@ -111,8 +111,13 @@ public class PartsBin : MonoBehaviour
     // Undo brought a trashed set part back: it leaves the bin again.
     void OnRestored(Brick brick)
     {
-        if (_set == null)
+        if (_set == null || brick == null)
             return;
+        if (brick.IsLockedBody)
+        {
+            TakePiecesExact(brick.Locked.pieces.Where(p => p.fromSet).Select(p => (p.part, p.colorCode)));
+            return;
+        }
         Entry entry = _entries.Find(e => e.part == brick.part && e.colorCode == brick.colorCode);
         if (entry == null || entry.remaining == 0)
             return;
@@ -225,6 +230,41 @@ public class PartsBin : MonoBehaviour
         bool any = false;
         foreach ((BrickPartData part, int colorCode) in pieces)
             any |= TakeFromBin(part, colorCode);
+        if (any && _panel.IsOpen)
+            Rebuild();
+    }
+
+    /// <summary>Puts a locked body's pieces back in the bin. Exact entries only, like <see cref="TakePiecesExact"/>.</summary>
+    public void ReturnPieces(IEnumerable<(BrickPartData part, int colorCode)> pieces)
+    {
+        bool any = false;
+        foreach ((BrickPartData part, int colorCode) in pieces)
+        {
+            Entry entry = _entries.Find(e => e.part == part && e.colorCode == colorCode);
+            if (entry == null || entry.remaining >= entry.total)
+                continue;
+            entry.remaining++;
+            any = true;
+        }
+        if (any && _panel.IsOpen)
+            Rebuild();
+    }
+
+    /// <summary>
+    /// The inverse of <see cref="ReturnPieces"/>: exact bin entries only, not ready-made assembly components.
+    /// The assembly-aware <see cref="TakePieces"/> would consume a component that ReturnPieces cannot put back.
+    /// </summary>
+    public void TakePiecesExact(IEnumerable<(BrickPartData part, int colorCode)> pieces)
+    {
+        bool any = false;
+        foreach ((BrickPartData part, int colorCode) in pieces)
+        {
+            Entry entry = _entries.Find(e => e.part == part && e.colorCode == colorCode && e.remaining > 0);
+            if (entry == null)
+                continue;
+            entry.remaining--;
+            any = true;
+        }
         if (any && _panel.IsOpen)
             Rebuild();
     }
@@ -574,6 +614,13 @@ public class PartsBin : MonoBehaviour
     // A set part dropped in the trash goes back into the bin (a whole held stack goes back too).
     void OnTrashed(Brick brick)
     {
+        if (brick == null)
+            return;
+        if (brick.IsLockedBody)
+        {
+            ReturnPieces(brick.Locked.pieces.Where(p => p.fromSet).Select(p => (p.part, p.colorCode)));
+            return;
+        }
         if (!_built.Remove(brick))
             return;
         Entry entry = _entries.Find(e => e.part == brick.part && e.colorCode == brick.colorCode);

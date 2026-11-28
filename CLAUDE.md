@@ -80,7 +80,8 @@ The owner is new to Unity, so give click-by-click editor instructions when Unity
   Oct 26 castle save: 3,341 locked pieces in 6 groups, so one-finger grabs left groups behind); the next X unlocks.
   Auto-lock (`Sandbox.AutoLock`, Settings: after 5 s / 15 s / Off, `GameSettings.AutoLockSeconds`): once nothing has
   been held that long, each model (2+ pieces) locks its loose pieces (`LockLoose(..., automatic)`, quiet unless the
-  drift check finds something); off during Build a Set; clears undo. Ghost snap searches over 4 ms are spaced out
+  drift check finds something); off during Build a Set; drops only undo steps that reference replaced bricks.
+  Ghost snap searches over 4 ms are spaced out
   (`Brick._nextSearchAt`, ~25% of the time; release still searches fresh). Shadows: the Quest uses the URP package's
   default asset (2,048 px over 50 m, flickering); `Sandbox.ApplyShadows` sets 3 m at startup and Settings > Shadows
   turns lights' shadows off/on.
@@ -133,7 +134,8 @@ The owner is new to Unity, so give click-by-click editor instructions when Unity
   `Articulation.Classify`). `Sandbox.Collapse`/`Unlock` rebuild every body of the model on each X (a single-piece
   unlock rebuilds only the affected body; full rebuild is fine to ~1,000s of pieces, make incremental later). X on a
   held model is deferred until it's put down
-  (`_pendingLock`). Bodies can't be trashed, duplicated, or stored on a wrist; undo history is cleared on lock/unlock.
+  (`_pendingLock`). Bodies can't be duplicated or stored on a wrist; trashing one hides it so Undo can restore it,
+  and lock/unlock drops only undo steps that reference replaced bricks.
   Saves write each piece (`Locked.Explode`) with `LOCK <n>`; loading builds bodies straight from placements.
   Bodies over 150k triangles show no ghost.
 - Hidden studs: the parser tags every stud-family primitive instance (stud*/stu2*: top studs, tubes, posts) as a
@@ -293,6 +295,10 @@ The owner is new to Unity, so give click-by-click editor instructions when Unity
   = spawn steps (undo deletes them, firing `Trashed` so the bin takes them back). Trashed bricks are
   deactivated, not destroyed, until their step falls out of the 30-step history. Wrist storing and set
   placement discard the step. Undo = left thumbstick click or the parts menu's Undo button (not while holding).
+- Locking, unlocking, joining and auto-lock call `UndoHistory.ForgetBricks(removed)`: a step with a hidden trashed
+  model is kept (minus stale entries), other steps that reference a replaced brick are dropped whole. Only Start
+  Over clears the whole history. Trashing a locked Build It Yourself body returns its `fromSet` pieces to the bin;
+  Undo takes them out again.
 
 ## Posing joints (`Articulation.cs`)
 - Links between bricks are rigid if any mated pair is quarter-turn/generic or two pairs lie on different

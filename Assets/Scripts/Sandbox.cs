@@ -1379,15 +1379,16 @@ public class Sandbox : MonoBehaviour
     {
         List<Brick> model = target.WholeModel();
         List<Brick> loose = model.Where(b => !b.IsSectionLocked).ToList();
+        var removed = new List<Brick>();
         if (loose.Count > 0)
         {
-            LockLoose(model, loose, automatic: false);
+            LockLoose(model, loose, automatic: false, removed: removed);
         }
         else if (GameSettings.CollapseLocked && model.Where(b => b.IsLockedBody).Select(b => b.Locked.unit).Distinct().Count() > 1)
         {
             // Nothing loose, but the model is several locked groups snapped together: join them first, so the whole
             // model comes along even with a one-finger grab. (Pressing X again unlocks, as usual.)
-            int groups = JoinGroups(model);
+            int groups = JoinGroups(model, removed);
             ShowMessage($"Joined {groups} locked groups into one ({Pieces(model.Sum(b => b.PieceCount))}). " +
                         "Press X again to unlock the last pieces you locked");
         }
@@ -1396,19 +1397,20 @@ public class Sandbox : MonoBehaviour
             // Everything's locked: undo the most recent lock only.
             int newest = model.Max(b => b.LockedSection);
             int total = model.Sum(b => b.PieceCount);
-            int unlocked = Unlock(model, newest);
+            int unlocked = Unlock(model, newest, removed);
             ShowMessage(unlocked == total
                 ? $"Unlocked {Pieces(unlocked)}"
                 : $"Unlocked the last {Pieces(unlocked)} ({total - unlocked} still locked)");
         }
-        UndoHistory.Clear(); // its steps refer to bricks that may have just been swapped for other objects
+        // Only steps that knew about the replaced bricks are dropped; everything else stays undoable.
+        UndoHistory.ForgetBricks(removed);
     }
 
     static string Pieces(int count) => count == 1 ? "1 piece" : $"{count} pieces";
 
     // Locks a model's loose pieces as a new section. Automatic locks (see AutoLock) only speak up when the drift
     // check finds something not fully plugged in.
-    void LockLoose(List<Brick> model, List<Brick> loose, bool automatic)
+    void LockLoose(List<Brick> model, List<Brick> loose, bool automatic, List<Brick> removed = null)
     {
         int section = Brick.NewestSection + 1;
         foreach (Brick brick in loose)
@@ -1416,7 +1418,7 @@ public class Sandbox : MonoBehaviour
         int total = model.Sum(b => b.PieceCount);
         LockedBody.Drift.Clear();
         if (GameSettings.CollapseLocked)
-            Collapse(model);
+            Collapse(model, removed);
         string locked = automatic
             ? $"Locked {Pieces(loose.Count)} automatically. X unlocks them"
             : loose.Count == total
@@ -1440,7 +1442,7 @@ public class Sandbox : MonoBehaviour
 
     // Makes all of a model's locked groups one group (the biggest one's), rebuilt as one locked body.
     // Returns how many groups there were.
-    int JoinGroups(List<Brick> model)
+    int JoinGroups(List<Brick> model, List<Brick> removed)
     {
         List<Brick> bodies = model.Where(b => b.IsLockedBody).ToList();
         int groups = bodies.Select(b => b.Locked.unit).Distinct().Count();
@@ -1456,7 +1458,7 @@ public class Sandbox : MonoBehaviour
             }
         }
         foreach (Brick body in bodies)
-            Remove(body);
+            Remove(body, removed);
         SpawnLockedBodies(pieces);
         return groups;
     }
@@ -1513,6 +1515,7 @@ public class Sandbox : MonoBehaviour
         _autoLockAt = float.MaxValue;
 
         var loose = new HashSet<Brick>(Brick.AllPlaced().Where(b => !b.IsSectionLocked && !b.IsLockedBody && b.part != null));
+        var removed = new List<Brick>();
         bool any = false;
         while (loose.Count > 0)
         {
@@ -1523,11 +1526,11 @@ public class Sandbox : MonoBehaviour
             loose.Remove(start);
             if (model.Count < 2 || modelLoose.Count == 0)
                 continue; // a piece on its own isn't part of a model yet
-            LockLoose(model, modelLoose, automatic: true);
+            LockLoose(model, modelLoose, automatic: true, removed: removed);
             any = true;
         }
         if (any)
-            UndoHistory.Clear(); // its steps refer to bricks that were just swapped for locked bodies
+            UndoHistory.ForgetBricks(removed);
     }
 
     // Small red markers where the drift check found a stud or pin not fully in, shown for a few seconds.
@@ -1554,7 +1557,7 @@ public class Sandbox : MonoBehaviour
     // if they touch several); pieces attached to none start a new group. Locked groups never merge with each
     // other, so two of them snapped together can still be taken apart until they're unlocked. Only the
     // groups that changed are rebuilt.
-    void Collapse(List<Brick> model)
+    void Collapse(List<Brick> model, List<Brick> removed = null)
     {
         List<Brick> fresh = model.Where(b => !b.IsLockedBody && b.IsSectionLocked && b.part != null).ToList();
         List<Brick> bodies = model.Where(b => b.IsLockedBody).ToList();
@@ -1602,16 +1605,16 @@ public class Sandbox : MonoBehaviour
         }
 
         foreach (Brick brick in fresh)
-            Remove(brick);
+            Remove(brick, removed);
         foreach (Brick body in rebuilt)
-            Remove(body);
+            Remove(body, removed);
         SpawnLockedBodies(pieces);
     }
 
     // Turns the pieces locked in the given section back into loose bricks, which flash so you can see what
     // came loose: green for a piece on its own, yellow for pieces that came off still joined together.
     // Returns how many.
-    int Unlock(List<Brick> model, int section)
+    int Unlock(List<Brick> model, int section, List<Brick> removed = null)
     {
         int unlocked = 0;
         var stay = new List<LockedBody.Piece>();
@@ -1643,7 +1646,7 @@ public class Sandbox : MonoBehaviour
                     stay.Add(piece);
                 }
             }
-            Remove(brick);
+            Remove(brick, removed);
         }
         SpawnLockedBodies(stay);
         FlashUnlocked(loose);
@@ -1661,11 +1664,12 @@ public class Sandbox : MonoBehaviour
         Brick loose = SpawnPiece(chosen);
         loose.LeaveBond();
         pieces.RemoveAt(pieceIndex);
-        Remove(body);
+        var removed = new List<Brick>();
+        Remove(body, removed);
         if (pieces.Count > 0)
             SpawnLockedBodies(pieces);
         FlashUnlocked(new List<Brick> { loose });
-        UndoHistory.Clear(); // its steps refer to bricks that were just swapped for other objects
+        UndoHistory.ForgetBricks(removed);
         ShowMessage($"Unlocked {Pieces(1)}");
     }
 
@@ -1674,7 +1678,6 @@ public class Sandbox : MonoBehaviour
     {
         brick.SetLockedSection(0);
         FlashUnlocked(new List<Brick> { brick });
-        UndoHistory.Clear();
         ShowMessage($"Unlocked {Pieces(1)}");
     }
 
@@ -1731,8 +1734,9 @@ public class Sandbox : MonoBehaviour
     }
 
     // Takes a brick out of the game right away (Destroy alone would leave it around until the frame ends).
-    void Remove(Brick brick)
+    void Remove(Brick brick, List<Brick> removed = null)
     {
+        removed?.Add(brick);
         _partsBin.Forget(brick);
         brick.gameObject.SetActive(false);
         Destroy(brick.gameObject);
