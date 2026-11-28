@@ -958,9 +958,11 @@ public class Sandbox : MonoBehaviour
 
     const float UnlockPreviewScale = 1.02f;
     const float CueBallDiameter = 0.012f; // 80% of 1.5 cm
-    const float UnlockContactRadius = CueBallDiameter * 0.5f;
+    // The working detection radius: locked bodies are approximated by 32 mm grab boxes, so a
+    // ball-radius overlap misses even when the ball visually touches them.
+    const float UnlockContactRadius = 0.03f;
     const int IgnoreRaycastLayer = 2;
-    const int UnlockOverlapBufferSize = 64;
+    const int UnlockOverlapBufferSize = 128;
     readonly Collider[] _unlockOverlaps = new Collider[UnlockOverlapBufferSize];
     readonly HashSet<Brick> _unlockSeen = new HashSet<Brick>();
     static readonly int UnlockColorId = Shader.PropertyToID("_Color");
@@ -1186,8 +1188,6 @@ public class Sandbox : MonoBehaviour
             if (collider == null || IsIgnoredUnlockCollider(collider))
                 continue;
             Brick hitBrick = collider.GetComponentInParent<Brick>();
-            if (hitBrick == null || !hitBrick.isActiveAndEnabled || !_unlockSeen.Add(hitBrick))
-                continue;
             if (hitBrick == null || !hitBrick.isActiveAndEnabled || !_unlockSeen.Add(hitBrick))
                 continue;
 
