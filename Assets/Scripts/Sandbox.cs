@@ -433,10 +433,14 @@ public class Sandbox : MonoBehaviour
             DuplicateHeld();
         if (OVRInput.GetDown(OVRInput.RawButton.X))
             PressX();
-        else if (OVRInput.GetUp(OVRInput.RawButton.X))
-            ReleaseX();
-        else if (_unlockPressed)
-            HoldX();
+        if (_unlockPressed)
+        {
+            // Independent of the down check: a quick tap can go down and up in the same frame.
+            if (OVRInput.GetUp(OVRInput.RawButton.X))
+                ReleaseX();
+            else if (_unlockPreviewing)
+                HoldX();
+        }
         UpdatePendingLock();
         AutoLock();
         if (OVRInput.GetDown(OVRInput.RawButton.Start))
@@ -937,16 +941,24 @@ public class Sandbox : MonoBehaviour
 
     // X pointing at a locked piece previews that piece in green and unlocks only it on release. The press
     // decides the mode: pointing at a locked piece starts this, anywhere else does what X did before.
-    bool _unlockPressed;
+    bool _unlockPressed;      // the press belongs to the unlock feature, not ToggleLock
+    bool _unlockPreviewing;   // the press hit a locked piece, so X held follows the ray and X up may commit
     Brick _unlockBody;
     int _unlockPiece = -1;
     Brick _unlockBrick;
     GameObject _unlockPreview;
     Material _unlockPreviewMaterial;
     RayInteractor _leftRay;
-    ControllerRef _leftRayController;
+    IController _leftRayController;
 
     const float UnlockPreviewScale = 1.02f;
+    const int IgnoreRaycastLayer = 2;
+    const int UnlockRayBufferSize = 32;
+    readonly RaycastHit[] _unlockHits = new RaycastHit[UnlockRayBufferSize];
+    static readonly int UnlockColorId = Shader.PropertyToID("_Color");
+    static readonly int UnlockBaseColorId = Shader.PropertyToID("_BaseColor");
+    const string UnlockPreviewResource = "UnlockPreview";
+    const string UnlockPreviewShader = "Quest Brick Builder/Unlock Preview";
 
     // X pressed: start a preview on a locked piece, or keep today's lock/unlock behaviour.
     void PressX()
@@ -961,10 +973,12 @@ public class Sandbox : MonoBehaviour
         _unlockPressed = true;
         if (body != null && Brick.Held.Count > 0)
         {
-            // Bodies are swapped for loose bricks when a piece comes out, which can't be done under a hand.
+            // Consumed, but inert until release: bodies are swapped for loose bricks when a piece comes out,
+            // which can't be done under a hand, and a different target must not start previewing mid-press.
             ShowMessage("Put the model down to unlock a piece");
             return;
         }
+        _unlockPreviewing = true;
         SelectUnlockTarget(body, piece, brick);
     }
 
@@ -981,20 +995,34 @@ public class Sandbox : MonoBehaviour
         SelectUnlockTarget(body, piece, brick);
     }
 
-    // X released: unlock the highlighted piece, or cancel if the ray left the locked pieces. A preview with
-    // no piece never falls back to the old X action: that is the deliberate cancel.
+    // X released: unlock the piece under the ray now, or cancel if the ray left the locked pieces. A press
+    // that started a preview never falls back to the old X action: that is the deliberate cancel.
     void ReleaseX()
     {
         if (!_unlockPressed)
             return;
+        bool previewing = _unlockPreviewing;
         _unlockPressed = false;
-        Brick body = _unlockBody, brick = _unlockBrick;
-        int piece = _unlockPiece;
+        _unlockPreviewing = false;
+        if (!previewing)
+        {
+            ClearUnlockPreview();
+            return;
+        }
+
+        // Re-cast on release: a quick tap can go down and up in one frame, and the preview may be a frame old.
+        if (!TryFindUnlockTarget(out Brick body, out int piece, out Brick brick)
+            || body != null && Brick.Held.Count > 0)
+        {
+            ClearUnlockPreview();
+            return;
+        }
+
         ClearUnlockPreview();
         if (body != null)
-            UnlockPiece(body, piece);
+            UnlockBodyPiece(body, piece);
         else if (brick != null)
-            UnlockPiece(brick);
+            UnlockBrick(brick);
     }
 
     void SelectUnlockTarget(Brick body, int piece, Brick brick)
@@ -1023,14 +1051,7 @@ public class Sandbox : MonoBehaviour
         }
         else if (_unlockBrick != null && _unlockBrick.part != null)
         {
-            piece = new LockedBody.Piece
-            {
-                part = _unlockBrick.part,
-                colorCode = _unlockBrick.colorCode,
-                color = _unlockBrick.color,
-                position = Vector3.zero,
-                rotation = Quaternion.identity,
-            };
+            piece = PreviewPieceOf(_unlockBrick);
             carrier = _unlockBrick.transform;
         }
         else
@@ -1044,7 +1065,7 @@ public class Sandbox : MonoBehaviour
             return;
 
         _unlockPreview = new GameObject("Unlock Preview");
-        _unlockPreview.layer = carrier.gameObject.layer;
+        _unlockPreview.layer = IgnoreRaycastLayer; // never the target of the next raycast
         _unlockPreview.transform.SetParent(carrier, false);
         Vector3 middle = piece.part != null ? piece.part.bodyBounds.center : Vector3.zero;
         _unlockPreview.transform.localPosition =
@@ -1059,7 +1080,16 @@ public class Sandbox : MonoBehaviour
         // A small green dot at the piece's middle, so it can be found even deep inside the body.
         GameObject marker = GameObject.CreatePrimitive(PrimitiveType.Sphere);
         marker.name = "Unlock Preview Marker";
-        Destroy(marker.GetComponent<Collider>());
+        marker.layer = IgnoreRaycastLayer; // out of the way of the next frame's raycast, before its collider goes
+        Collider markerCollider = marker.GetComponent<Collider>();
+        if (markerCollider != null)
+        {
+            markerCollider.enabled = false;
+            if (Application.isPlaying)
+                Destroy(markerCollider);
+            else
+                DestroyImmediate(markerCollider);
+        }
         marker.transform.SetParent(_unlockPreview.transform, false);
         marker.transform.localPosition = middle;
         marker.transform.localScale = Vector3.one * (0.012f / UnlockPreviewScale);
@@ -1068,23 +1098,38 @@ public class Sandbox : MonoBehaviour
         markerRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
     }
 
-    // The green ghost material, drawn over whatever is in front of it (see-through, no depth test) so the
-    // selected piece stays visible even when the body covers it.
+    // A brick as a piece posed in its own space, for the preview copy.
+    LockedBody.Piece PreviewPieceOf(Brick brick)
+    {
+        LockedBody.Piece piece = PieceOf(brick);
+        piece.position = Vector3.zero;
+        piece.rotation = Quaternion.identity;
+        return piece;
+    }
+
+    // The green ghost material. The URP Lit ghost ignores ZTest, so the preview uses its own tiny unlit
+    // shader (Resources/UnlockPreview) that always passes the depth test: the selected piece shows through
+    // the body covering it.
     Material UnlockPreviewMaterial
     {
         get
         {
             if (_unlockPreviewMaterial != null)
                 return _unlockPreviewMaterial;
-            Material source = brickPrefab != null ? brickPrefab.ghostMaterial : null;
+            Material source = Resources.Load<Material>(UnlockPreviewResource);
             if (source == null)
-                source = MenuStyle.Material;
+            {
+                Shader shader = Shader.Find(UnlockPreviewShader);
+                if (shader != null)
+                    source = new Material(shader);
+            }
+            if (source == null && brickPrefab != null)
+                source = brickPrefab.ghostMaterial;
             if (source == null)
                 return null;
             _unlockPreviewMaterial = new Material(source) { name = "Unlock Preview" };
-            _unlockPreviewMaterial.SetColor("_BaseColor", FlashSingle);
-            _unlockPreviewMaterial.SetInt("_ZTest", (int)UnityEngine.Rendering.CompareFunction.Always);
-            _unlockPreviewMaterial.SetInt("_ZWrite", 0);
+            _unlockPreviewMaterial.SetColor(UnlockColorId, FlashSingle);
+            _unlockPreviewMaterial.SetColor(UnlockBaseColorId, FlashSingle);
             return _unlockPreviewMaterial;
         }
     }
@@ -1107,11 +1152,13 @@ public class Sandbox : MonoBehaviour
     void CancelUnlockPreview()
     {
         _unlockPressed = false;
+        _unlockPreviewing = false;
         ClearUnlockPreview();
     }
 
     // What the left ray is pointing at: a locked body and the piece nearest the hit, or an individual
-    // locked brick. A loose brick, baseplate, menu or empty space is no target.
+    // locked brick. The first thing in the way decides: a loose brick, baseplate, menu, terrain or any other
+    // non-brick blocks the target, as does empty space.
     bool TryFindUnlockTarget(out Brick body, out int piece, out Brick brick)
     {
         body = null;
@@ -1121,13 +1168,18 @@ public class Sandbox : MonoBehaviour
         if (interactor == null)
             return false;
 
-        RaycastHit[] hits = Physics.RaycastAll(interactor.Ray, interactor.MaxRayLength, ~0, QueryTriggerInteraction.Ignore);
-        System.Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
-        foreach (RaycastHit hit in hits)
+        int count = Physics.RaycastNonAlloc(interactor.Ray, _unlockHits, interactor.MaxRayLength,
+                                           ~(1 << IgnoreRaycastLayer), QueryTriggerInteraction.Ignore);
+        System.Array.Sort(_unlockHits, 0, count, RaycastDistance.Instance);
+        for (int i = 0; i < count; i++)
         {
+            RaycastHit hit = _unlockHits[i];
+            if (hit.collider == null || IsIgnoredUnlockCollider(hit.collider))
+                continue;
+
             Brick hitBrick = hit.collider.GetComponentInParent<Brick>();
             if (hitBrick == null || !hitBrick.isActiveAndEnabled)
-                continue;
+                return false; // a wall, a menu or other non-brick is in front of the model
             if (hitBrick.IsLockedBody)
             {
                 int nearest = LockedBody.NearestPiece(hitBrick.Locked.pieces,
@@ -1148,6 +1200,25 @@ public class Sandbox : MonoBehaviour
         return false;
     }
 
+    // Hand and controller colliders sit in front of the ray and would block every model; the preview itself
+    // must never become the next target either.
+    bool IsIgnoredUnlockCollider(Collider collider)
+    {
+        if (_unlockPreview != null && collider.transform.IsChildOf(_unlockPreview.transform))
+            return true;
+        return collider.GetComponentInParent<OVRCameraRig>() != null
+            || collider.GetComponentInParent<ControllerRef>() != null
+            || collider.GetComponentInParent<HandRef>() != null
+            || collider.GetComponentInParent<OVRHand>() != null;
+    }
+
+    sealed class RaycastDistance : IComparer<RaycastHit>
+    {
+        public static readonly RaycastDistance Instance = new RaycastDistance();
+
+        public int Compare(RaycastHit a, RaycastHit b) => a.distance.CompareTo(b.distance);
+    }
+
     // The left controller's interaction ray, the same one the menus use. Null when it isn't available
     // (controller not tracked, hand mode), in which case X behaves as it did before.
     RayInteractor LeftRayInteractor()
@@ -1162,17 +1233,27 @@ public class Sandbox : MonoBehaviour
         _leftRayController = null;
         foreach (RayInteractor interactor in FindObjectsByType<RayInteractor>(FindObjectsSortMode.None))
         {
-            ControllerRef controller = interactor.GetComponent<ControllerRef>();
-            if (controller == null || controller.Handedness != Handedness.Left || !controller.IsConnected
-                || !interactor.isActiveAndEnabled)
-            {
+            if (!interactor.isActiveAndEnabled)
                 continue;
-            }
+            IController controller = ControllerOf(interactor);
+            if (controller == null || controller.Handedness != Handedness.Left || !controller.IsConnected)
+                continue;
             _leftRay = interactor;
             _leftRayController = controller;
             break;
         }
         return _leftRay;
+    }
+
+    // The controller behind a ray. ControllerRef can sit on a parent of the interactor, so look upwards and
+    // fall back to the selector's controller.
+    static IController ControllerOf(RayInteractor interactor)
+    {
+        ControllerRef controller = interactor.GetComponentInParent<ControllerRef>();
+        if (controller != null)
+            return controller;
+        ControllerSelector selector = interactor.GetComponentInChildren<ControllerSelector>(true);
+        return selector != null ? selector.Controller : null;
     }
 
     // X locks the loose pieces of a model into it (so they can't be knocked or pulled off), or, when the
@@ -1494,7 +1575,7 @@ public class Sandbox : MonoBehaviour
 
     // Unlocks one piece of a locked body. Only that body is rebuilt, from the pieces left in it; the loose
     // piece comes out of the body's bond, and the rest of the body keeps it.
-    void UnlockPiece(Brick body, int pieceIndex)
+    void UnlockBodyPiece(Brick body, int pieceIndex)
     {
         List<LockedBody.Piece> pieces = PiecesOf(body);
         if (pieceIndex < 0 || pieceIndex >= pieces.Count)
@@ -1508,16 +1589,16 @@ public class Sandbox : MonoBehaviour
             SpawnLockedBodies(pieces);
         FlashUnlocked(new List<Brick> { loose });
         UndoHistory.Clear(); // its steps refer to bricks that were just swapped for other objects
-        ShowMessage("Unlocked 1 piece");
+        ShowMessage($"Unlocked {Pieces(1)}");
     }
 
     // Unlocks one locked brick that isn't collapsed into a body.
-    void UnlockPiece(Brick brick)
+    void UnlockBrick(Brick brick)
     {
         brick.SetLockedSection(0);
         FlashUnlocked(new List<Brick> { brick });
         UndoHistory.Clear();
-        ShowMessage("Unlocked 1 piece");
+        ShowMessage($"Unlocked {Pieces(1)}");
     }
 
     static readonly Color FlashSingle = new Color(0.2f, 1f, 0.3f, 0.75f);

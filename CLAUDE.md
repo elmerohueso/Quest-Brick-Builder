@@ -85,8 +85,12 @@ The owner is new to Unity, so give click-by-click editor instructions when Unity
   default asset (2,048 px over 50 m, flickering); `Sandbox.ApplyShadows` sets 3 m at startup and Settings > Shadows
   turns lights' shadows off/on.
 - Locked sections: `Brick.LockedSection` (0 = loose; numbers count up in the order locked, `Brick.NewestSection`).
-  X (`Sandbox.ToggleLock`) on the held model, else the one within 12 cm of the left controller (`Brick.Nearest`,
-  `Brick.WholeModel`): locks its loose bricks as a new section, or if none are loose unlocks the newest section.
+  The press decides: pointing the left ray at a locked piece starts an unlock preview (`Sandbox.PressX`/`HoldX`/
+  `ReleaseX`) and release unlocks only that piece; releasing off all locked pieces cancels and never falls back to
+  `ToggleLock`. A locked body held in either hand shows "Put the model down to unlock a piece" and consumes the
+  press. Otherwise X (`Sandbox.ToggleLock`) on the held model, else the one within 12 cm of the left controller
+  (`Brick.Nearest`, `Brick.WholeModel`): locks its loose bricks as a new section, or if none are loose unlocks the
+  newest section.
   A locked brick can only be grabbed with its whole model; models holding locked bricks can't be trashed. Saved as
   `0 !QUESTBRICK LOCK <n>` before the part line; loading offsets by the sections already in the room.
 - Assemblies: parts LDraw supplies as "(Complete)"/"Poseable" files that only place other parts (61903 universal
@@ -123,8 +127,9 @@ The owner is new to Unity, so give click-by-click editor instructions when Unity
   the root, added before ISDK's Start collects colliders), and only its exposed connectors; partly used ones keep
   the connectors covering them (`fullyUsedInside`/`partlyUsedInside` seed `UpdateConnectorUse`). Bricks with 48+
   connectors use a local `ConnectorGrid` (`ForEachMatedPair`, used by `IsConnectedTo`, `UpdateConnectorUse`,
-  `Articulation.Classify`). `Sandbox.Collapse`/`Unlock` rebuild every body of the model on each X (full rebuild; fine
-  to ~1,000s of pieces, make incremental later). X on a held model is deferred until it's put down
+  `Articulation.Classify`). `Sandbox.Collapse`/`Unlock` rebuild every body of the model on each X (a single-piece
+  unlock rebuilds only the affected body; full rebuild is fine to ~1,000s of pieces, make incremental later). X on a
+  held model is deferred until it's put down
   (`_pendingLock`). Bodies can't be trashed, duplicated, or stored on a wrist; undo history is cleared on lock/unlock.
   Saves write each piece (`Locked.Explode`) with `LOCK <n>`; loading builds bodies straight from placements.
   Bodies over 150k triangles show no ghost.

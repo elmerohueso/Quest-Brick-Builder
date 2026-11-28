@@ -55,7 +55,7 @@ New to the game? Read **First launch**, **Controls** and **Building**, then come
 | **Y** | Parts menu: parts by category, baseplate, trash can, undo, save, load, Fix Snapping, color. |
 | **B** | Color menu. |
 | **A** | Duplicate what you're holding (a copy appears just above it). |
-| **X** | Lock the model you're holding (or touching with the left controller). Press again to unlock the newest pieces. See [Locking](#4-locking-models). |
+| **X** | Lock the model you're holding (or touching with the left controller). Press again to unlock the newest pieces. Point at a locked piece and hold X to unlock just that piece. See [Locking](#4-locking-models). |
 | **Left thumbstick click** | Undo (let go of everything first). |
 | **Menu button** (left controller) | Start menu. |
 
@@ -90,6 +90,9 @@ Big models stay fast and solid when they're **locked**: their pieces become one 
   holding it, it locks when you put it down.
 - **X again** (with nothing loose) unlocks the pieces you locked most recently. What comes loose flashes:
   green for a lone piece, yellow for pieces still joined together.
+- **Unlock one piece:** point the left controller ray at a locked piece and hold **X**. A green preview shows
+  which piece will come out; move the ray to choose another, or off the model to cancel. Release to unlock just
+  that piece. A locked body must be put down first.
 - **Auto-lock** (on by default): pieces you've added to a model lock by themselves a few seconds after you let go.
   A piece on its own stays loose. Change the delay or switch it off in Settings.
 - **Locked groups:** two locked models snapped together stay two groups, so you can take them apart again: a
