@@ -87,9 +87,10 @@ The owner is new to Unity, so give click-by-click editor instructions when Unity
   turns lights' shadows off/on.
 - Locked sections: `Brick.LockedSection` (0 = loose; numbers count up in the order locked, `Brick.NewestSection`).
   The press decides: our own 1.2 cm cue ball sits at the left controller's grab location (9 mm right and 0.5 mm
-  forward; the SDK/system pointer is a separate white ball). It turns green when a locked piece is within 0.6 cm
-  (the ball's own radius) and starts an unlock preview (`Sandbox.PressX`/`HoldX`/`ReleaseX`); release unlocks only
-  that piece, losing contact cancels and never falls back to `ToggleLock`. With a white cue ball X does the old
+  forward; the SDK/system pointer is a separate white ball). It turns green when a locked piece is within 1 cm
+  (between the ball radius and the locked body's grab-box scale) and starts an unlock preview
+  (`Sandbox.PressX`/`HoldX`/`ReleaseX`); release unlocks only that piece, losing contact cancels and never falls
+  back to `ToggleLock`. With a white cue ball X does the old
   lock/join/unlock-newest path. The ball is pinned to the grab location, not the pointer pose, so the thumbstick
   can't make it jump; only the left ball is tinted, via a property block. A locked body held in either hand shows
   "Put the model down to unlock a piece" and consumes the press. Otherwise X (`Sandbox.ToggleLock`) on the held model, else the one within 12 cm of the left controller

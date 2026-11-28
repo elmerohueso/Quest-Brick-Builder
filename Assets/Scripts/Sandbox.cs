@@ -958,9 +958,8 @@ public class Sandbox : MonoBehaviour
 
     const float UnlockPreviewScale = 1.02f;
     const float CueBallDiameter = 0.012f; // 80% of 1.5 cm
-    // The working detection radius: locked bodies are approximated by 32 mm grab boxes, so a
-    // ball-radius overlap misses even when the ball visually touches them.
-    const float UnlockContactRadius = 0.03f;
+    // 1 cm: between the ball radius (0.6 cm) and the 32 mm grab boxes of a collapsed locked body.
+    const float UnlockContactRadius = 0.01f;
     const int IgnoreRaycastLayer = 2;
     const int UnlockOverlapBufferSize = 128;
     readonly Collider[] _unlockOverlaps = new Collider[UnlockOverlapBufferSize];
