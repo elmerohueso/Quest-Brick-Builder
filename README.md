@@ -63,7 +63,9 @@ the editor (**Tools > LDraw Part Importer**, **Tools > Set Finder**), also set u
 - **Trigger**: pick up one piece. **Grip**: pick up the whole model.
 - **Thumbstick**: turn what you're holding a quarter turn.
 - **Y**: parts menu (and Save, Load, Fix Snapping). **B**: colors. **A**: duplicate what you're holding.
-- **X**: lock the model you're holding or touching (again to unlock the newest pieces).
+- **X**: lock the model you're holding or touching (again to unlock the newest pieces). Pointing at a locked
+  piece, hold X to preview one piece: release unlocks just that piece, release off-target cancels. Put a locked
+  body down first.
 - **Left thumbstick click**: undo. **Menu button**: start menu (sets, settings).
 
 ## License

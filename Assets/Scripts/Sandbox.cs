@@ -1,5 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
+using Oculus.Interaction;
+using Oculus.Interaction.Input;
 using TMPro;
 using UnityEngine;
 
@@ -91,6 +93,25 @@ public class Sandbox : MonoBehaviour
     {
         Brick.PreviewTaken -= OnPreviewTaken;
         Brick.AssemblyPlaced -= OnAssemblyPlaced;
+        CancelUnlockPreview();
+        if (_unlockPreviewMaterial != null)
+        {
+            if (Application.isPlaying)
+                Destroy(_unlockPreviewMaterial);
+            else
+                DestroyImmediate(_unlockPreviewMaterial);
+            _unlockPreviewMaterial = null;
+        }
+    }
+
+    void OnDisable()
+    {
+        CancelUnlockPreview();
+        SetCueBallGreen(false);
+        if (_leftCueBall != null)
+            Destroy(_leftCueBall.gameObject);
+        _leftCueBall = null;
+        _leftCueBallRenderer = null;
     }
 
     void Start()
@@ -413,8 +434,17 @@ public class Sandbox : MonoBehaviour
             ToggleColorMenu();
         if (OVRInput.GetDown(OVRInput.RawButton.A))
             DuplicateHeld();
+        UpdateCueBallColor();
         if (OVRInput.GetDown(OVRInput.RawButton.X))
-            ToggleLock();
+            PressX();
+        if (_unlockPressed)
+        {
+            // Independent of the down check: a quick tap can go down and up in the same frame.
+            if (OVRInput.GetUp(OVRInput.RawButton.X))
+                ReleaseX();
+            else if (_unlockPreviewing)
+                HoldX();
+        }
         UpdatePendingLock();
         AutoLock();
         if (OVRInput.GetDown(OVRInput.RawButton.Start))
@@ -911,6 +941,398 @@ public class Sandbox : MonoBehaviour
         SaveOrAskToReplace(bricks, progress);
     }
 
+    // ---------- Unlocking one pointed-at piece ----------
+
+    // X pointing at a locked piece previews that piece in green and unlocks only it on release. The press
+    // decides the mode: pointing at a locked piece starts this, anywhere else does what X did before.
+    bool _unlockPressed;      // the press belongs to the unlock feature, not ToggleLock
+    bool _unlockPreviewing;   // the press hit a locked piece, so X held follows the cue ball and X up may commit
+    Brick _unlockBody;
+    int _unlockPiece = -1;
+    Brick _unlockBrick;
+    GameObject _unlockPreview;
+    Material _unlockPreviewMaterial;
+    Transform _leftCueBall;
+    MeshRenderer _leftCueBallRenderer;
+    bool _cueBallGreen;
+
+    const float UnlockPreviewScale = 1.02f;
+    const float CueBallDiameter = 0.012f; // 80% of 1.5 cm
+    const float UnlockContactRadius = CueBallDiameter * 0.5f;
+    const int IgnoreRaycastLayer = 2;
+    const int UnlockOverlapBufferSize = 64;
+    readonly Collider[] _unlockOverlaps = new Collider[UnlockOverlapBufferSize];
+    readonly HashSet<Brick> _unlockSeen = new HashSet<Brick>();
+    static readonly int UnlockColorId = Shader.PropertyToID("_Color");
+    static readonly int UnlockBaseColorId = Shader.PropertyToID("_BaseColor");
+    static readonly Color CueBallGreen = new Color(0.2f, 1f, 0.3f, 1f);
+    const string UnlockPreviewResource = "UnlockPreview";
+    const string UnlockPreviewShader = "Quest Brick Builder/Unlock Preview";
+
+    // X pressed: start a preview on a locked piece, or keep today's lock/unlock behaviour.
+    void PressX()
+    {
+        CancelUnlockPreview();
+        if (!TryFindUnlockTarget(out Brick body, out int piece, out Brick brick))
+        {
+            ToggleLock();
+            return;
+        }
+
+        _unlockPressed = true;
+        if (body != null && Brick.Held.Count > 0)
+        {
+            // Consumed, but inert until release: bodies are swapped for loose bricks when a piece comes out,
+            // which can't be done under a hand, and a different target must not start previewing mid-press.
+            ShowMessage("Put the model down to unlock a piece");
+            return;
+        }
+        _unlockPreviewing = true;
+        SelectUnlockTarget(body, piece, brick);
+    }
+
+    // X held: the preview follows the cue ball. Moving it onto another locked piece selects that one; losing
+    // contact clears the preview, and releasing then cancels.
+    void HoldX()
+    {
+        if (!TryFindUnlockTarget(out Brick body, out int piece, out Brick brick)
+            || body != null && Brick.Held.Count > 0)
+        {
+            ClearUnlockPreview();
+            return;
+        }
+        SelectUnlockTarget(body, piece, brick);
+    }
+
+    // X released: unlock the piece under the cue ball now, or cancel if it lost contact. A press that started
+    // a preview never falls back to the old X action: that is the deliberate cancel.
+    void ReleaseX()
+    {
+        if (!_unlockPressed)
+            return;
+        bool previewing = _unlockPreviewing;
+        _unlockPressed = false;
+        _unlockPreviewing = false;
+        if (!previewing)
+        {
+            ClearUnlockPreview();
+            return;
+        }
+
+        // Re-cast on release: a quick tap can go down and up in one frame, and the preview may be a frame old.
+        if (!TryFindUnlockTarget(out Brick body, out int piece, out Brick brick)
+            || body != null && Brick.Held.Count > 0)
+        {
+            ClearUnlockPreview();
+            return;
+        }
+
+        ClearUnlockPreview();
+        if (body != null)
+            UnlockBodyPiece(body, piece);
+        else if (brick != null)
+            UnlockBrick(brick);
+    }
+
+    void SelectUnlockTarget(Brick body, int piece, Brick brick)
+    {
+        if (body == _unlockBody && piece == _unlockPiece && brick == _unlockBrick && _unlockPreview != null)
+            return;
+        ClearUnlockPreview();
+        _unlockBody = body;
+        _unlockPiece = piece;
+        _unlockBrick = brick;
+        ShowUnlockPreview();
+    }
+
+    // A see-through green copy of the piece, parented to what carries it so it follows the model exactly.
+    // Drawn over the body so a piece covered by other pieces can still be seen before letting go of X.
+    void ShowUnlockPreview()
+    {
+        LockedBody.Piece piece;
+        Transform carrier;
+        if (_unlockBody != null)
+        {
+            if (_unlockPiece < 0 || _unlockPiece >= _unlockBody.Locked.pieces.Count)
+                return;
+            piece = _unlockBody.Locked.pieces[_unlockPiece];
+            carrier = _unlockBody.transform;
+        }
+        else if (_unlockBrick != null && _unlockBrick.part != null)
+        {
+            piece = PreviewPieceOf(_unlockBrick);
+            carrier = _unlockBrick.transform;
+        }
+        else
+        {
+            return;
+        }
+
+        Mesh mesh = piece.part != null ? piece.part.mesh : null;
+        Material material = UnlockPreviewMaterial;
+        if (mesh == null || material == null)
+            return;
+
+        _unlockPreview = new GameObject("Unlock Preview");
+        _unlockPreview.layer = IgnoreRaycastLayer; // never the target of the next raycast
+        _unlockPreview.transform.SetParent(carrier, false);
+        Vector3 middle = piece.part != null ? piece.part.bodyBounds.center : Vector3.zero;
+        _unlockPreview.transform.localPosition =
+            piece.position - piece.rotation * (middle * (UnlockPreviewScale - 1f));
+        _unlockPreview.transform.localRotation = piece.rotation;
+        _unlockPreview.transform.localScale = Vector3.one * UnlockPreviewScale;
+        _unlockPreview.AddComponent<MeshFilter>().sharedMesh = mesh;
+        MeshRenderer renderer = _unlockPreview.AddComponent<MeshRenderer>();
+        renderer.sharedMaterials = Enumerable.Repeat(material, Mathf.Max(1, mesh.subMeshCount)).ToArray();
+        renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+
+        // A small green dot at the piece's middle, so it can be found even deep inside the body.
+        GameObject marker = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        marker.name = "Unlock Preview Marker";
+        marker.layer = IgnoreRaycastLayer; // out of the way of the next frame's raycast, before its collider goes
+        Collider markerCollider = marker.GetComponent<Collider>();
+        if (markerCollider != null)
+        {
+            markerCollider.enabled = false;
+            if (Application.isPlaying)
+                Destroy(markerCollider);
+            else
+                DestroyImmediate(markerCollider);
+        }
+        marker.transform.SetParent(_unlockPreview.transform, false);
+        marker.transform.localPosition = middle;
+        marker.transform.localScale = Vector3.one * (0.012f / UnlockPreviewScale);
+        MeshRenderer markerRenderer = marker.GetComponent<MeshRenderer>();
+        markerRenderer.sharedMaterial = material;
+        markerRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+    }
+
+    // A brick as a piece posed in its own space, for the preview copy.
+    LockedBody.Piece PreviewPieceOf(Brick brick)
+    {
+        LockedBody.Piece piece = PieceOf(brick);
+        piece.position = Vector3.zero;
+        piece.rotation = Quaternion.identity;
+        return piece;
+    }
+
+    // The green ghost material. The URP Lit ghost ignores ZTest, so the preview uses its own tiny unlit
+    // shader (Resources/UnlockPreview) that always passes the depth test: the selected piece shows through
+    // the body covering it.
+    Material UnlockPreviewMaterial
+    {
+        get
+        {
+            if (_unlockPreviewMaterial != null)
+                return _unlockPreviewMaterial;
+            Material source = Resources.Load<Material>(UnlockPreviewResource);
+            if (source == null)
+            {
+                Shader shader = Shader.Find(UnlockPreviewShader);
+                if (shader != null)
+                    source = new Material(shader);
+            }
+            if (source == null && brickPrefab != null)
+                source = brickPrefab.ghostMaterial;
+            if (source == null)
+                return null;
+            _unlockPreviewMaterial = new Material(source) { name = "Unlock Preview" };
+            _unlockPreviewMaterial.SetColor(UnlockColorId, FlashSingle);
+            _unlockPreviewMaterial.SetColor(UnlockBaseColorId, FlashSingle);
+            return _unlockPreviewMaterial;
+        }
+    }
+
+    void ClearUnlockPreview()
+    {
+        if (_unlockPreview != null)
+        {
+            if (Application.isPlaying)
+                Destroy(_unlockPreview);
+            else
+                DestroyImmediate(_unlockPreview);
+        }
+        _unlockPreview = null;
+        _unlockBody = null;
+        _unlockPiece = -1;
+        _unlockBrick = null;
+    }
+
+    void CancelUnlockPreview()
+    {
+        _unlockPressed = false;
+        _unlockPreviewing = false;
+        ClearUnlockPreview();
+    }
+
+    // The nearest locked piece in contact with the left controller's cue ball, within its contact radius.
+    // Loose bricks, the controller/grab colliders, menus and the preview itself are ignored.
+    bool TryFindUnlockTarget(out Brick body, out int piece, out Brick brick)
+    {
+        body = null;
+        piece = -1;
+        brick = null;
+        Transform ball = CueBall();
+        if (ball == null)
+            return false;
+
+        int count = Physics.OverlapSphereNonAlloc(ball.position, UnlockContactRadius, _unlockOverlaps,
+                                                 ~(1 << IgnoreRaycastLayer), QueryTriggerInteraction.Collide);
+        float best = float.MaxValue;
+        _unlockSeen.Clear();
+        for (int i = 0; i < count; i++)
+        {
+            Collider collider = _unlockOverlaps[i];
+            if (collider == null || IsIgnoredUnlockCollider(collider))
+                continue;
+            Brick hitBrick = collider.GetComponentInParent<Brick>();
+            if (hitBrick == null || !hitBrick.isActiveAndEnabled || !_unlockSeen.Add(hitBrick))
+                continue;
+            if (hitBrick == null || !hitBrick.isActiveAndEnabled || !_unlockSeen.Add(hitBrick))
+                continue;
+
+            if (hitBrick.IsLockedBody)
+            {
+                int nearest = LockedBody.NearestPiece(hitBrick.Locked.pieces,
+                                                      hitBrick.transform.InverseTransformPoint(ball.position));
+                if (nearest < 0)
+                    continue;
+                Vector3 centre = hitBrick.transform.TransformPoint(hitBrick.Locked.pieces[nearest].position);
+                float distance = (centre - ball.position).sqrMagnitude;
+                if (distance < best)
+                {
+                    best = distance;
+                    body = hitBrick;
+                    piece = nearest;
+                    brick = null;
+                }
+            }
+            else if (hitBrick.IsSectionLocked)
+            {
+                Vector3 point = collider.ClosestPoint(ball.position);
+                float distance = (point - ball.position).sqrMagnitude;
+                if (distance < best)
+                {
+                    best = distance;
+                    body = null;
+                    piece = -1;
+                    brick = hitBrick;
+                }
+            }
+        }
+        return body != null || brick != null;
+    }
+
+    // Hand and controller colliders sit around the cue ball and would contend with every model; the preview
+    // itself must never become the next target either.
+    bool IsIgnoredUnlockCollider(Collider collider)
+    {
+        if (_unlockPreview != null && collider.transform.IsChildOf(_unlockPreview.transform))
+            return true;
+        return collider.GetComponentInParent<OVRCameraRig>() != null
+            || collider.GetComponentInParent<ControllerRef>() != null
+            || collider.GetComponentInParent<HandRef>() != null
+            || collider.GetComponentInParent<OVRHand>() != null
+            || collider.GetComponentInParent<GrabInteractor>() != null;
+    }
+
+    // The left controller's cue ball: the small visible OculusCursor at the controller tip. The SDK menu
+    // ray is disabled while interacting with bricks, and the RayInteractor itself may be inactive, so find
+    // the cursor by its material and take the one nearest the left hand. Null when it isn't available
+    // (controller not tracked, hand mode), in which case X behaves as before.
+    // Our own cue ball: the SDK cursor is not reliably present while interacting with bricks, and the
+    // nearest OculusCursorMaterial object can be a static leftover. A small sphere 2 cm in front of the
+    // left hand is always available and matches the visible pointer ball.
+    Transform CueBall()
+    {
+        Transform anchor = CueBallAnchor(out Vector3 offset);
+        if (anchor == null)
+        {
+            if (_leftCueBall != null)
+                _leftCueBall.gameObject.SetActive(false);
+            return null;
+        }
+
+        if (_leftCueBall == null)
+        {
+            GameObject ball = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            ball.name = "Unlock Cue Ball";
+            ball.layer = IgnoreRaycastLayer;
+            Collider collider = ball.GetComponent<Collider>();
+            if (collider != null)
+            {
+                collider.enabled = false;
+                Destroy(collider);
+            }
+            ball.transform.localScale = Vector3.one * CueBallDiameter;
+            _leftCueBall = ball.transform;
+            _leftCueBallRenderer = ball.GetComponent<MeshRenderer>();
+            _leftCueBallRenderer.sharedMaterial = MenuStyle.Material;
+            _leftCueBallRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            MenuStyle.Tint(_leftCueBallRenderer, Color.white);
+        }
+        if (_leftCueBall.parent != anchor)
+            _leftCueBall.SetParent(anchor, false);
+        _leftCueBall.localPosition = offset;
+        _leftCueBall.localRotation = Quaternion.identity;
+        if (!_leftCueBall.gameObject.activeSelf)
+            _leftCueBall.gameObject.SetActive(true);
+        return _leftCueBall;
+    }
+
+    // Pin to the grab location only. The pointer pose is sometimes active and sometimes not (the ray is
+    // suspended during brick interaction), and switching between the two made the ball jump while the
+    // thumbstick was moving. This offset lines the ball up with the visible pointer ball.
+    Transform CueBallAnchor(out Vector3 offset)
+    {
+        offset = Vector3.zero;
+        foreach (GrabInteractor grab in FindObjectsByType<GrabInteractor>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        {
+            ControllerRef controller = grab.GetComponentInParent<ControllerRef>();
+            if (controller == null || controller.Handedness != Handedness.Left || !controller.IsConnected)
+                continue;
+            Transform ball = FindChild(grab.transform, "ControllerGrabLocation");
+            if (ball != null && ball.gameObject.activeInHierarchy)
+            {
+                offset = new Vector3(0.009f, 0f, 0.0005f);
+                return ball;
+            }
+        }
+
+        Transform hand = WristInventory.HandTransform(0);
+        offset = new Vector3(0f, 0f, 0.04f);
+        return hand;
+    }
+
+    static Transform FindChild(Transform root, string name)
+    {
+        foreach (Transform child in root.GetComponentsInChildren<Transform>(true))
+            if (child.name == name)
+                return child;
+        return null;
+    }
+
+    // Green while a locked piece is in contact; white otherwise. Only the left cue ball is tinted.
+    void UpdateCueBallColor()
+    {
+        if (CueBall() == null)
+        {
+            SetCueBallGreen(false);
+            return;
+        }
+        SetCueBallGreen(TryFindUnlockTarget(out _, out _, out _));
+    }
+
+    void SetCueBallGreen(bool green)
+    {
+        if (green == _cueBallGreen)
+            return;
+        _cueBallGreen = green;
+        if (_leftCueBallRenderer == null)
+            return;
+        MenuStyle.Tint(_leftCueBallRenderer, green ? CueBallGreen : Color.white);
+    }
+
     // X locks the loose pieces of a model into it (so they can't be knocked or pulled off), or, when the
     // model has none, unlocks the pieces locked most recently. The model is the one being held, or else
     // the one the left controller is touching.
@@ -1226,6 +1648,34 @@ public class Sandbox : MonoBehaviour
         SpawnLockedBodies(stay);
         FlashUnlocked(loose);
         return unlocked;
+    }
+
+    // Unlocks one piece of a locked body. Only that body is rebuilt, from the pieces left in it; the loose
+    // piece comes out of the body's bond, and the rest of the body keeps it.
+    void UnlockBodyPiece(Brick body, int pieceIndex)
+    {
+        List<LockedBody.Piece> pieces = PiecesOf(body);
+        if (pieceIndex < 0 || pieceIndex >= pieces.Count)
+            return;
+        LockedBody.Piece chosen = pieces[pieceIndex];
+        Brick loose = SpawnPiece(chosen);
+        loose.LeaveBond();
+        pieces.RemoveAt(pieceIndex);
+        Remove(body);
+        if (pieces.Count > 0)
+            SpawnLockedBodies(pieces);
+        FlashUnlocked(new List<Brick> { loose });
+        UndoHistory.Clear(); // its steps refer to bricks that were just swapped for other objects
+        ShowMessage($"Unlocked {Pieces(1)}");
+    }
+
+    // Unlocks one locked brick that isn't collapsed into a body.
+    void UnlockBrick(Brick brick)
+    {
+        brick.SetLockedSection(0);
+        FlashUnlocked(new List<Brick> { brick });
+        UndoHistory.Clear();
+        ShowMessage($"Unlocked {Pieces(1)}");
     }
 
     static readonly Color FlashSingle = new Color(0.2f, 1f, 0.3f, 0.75f);
