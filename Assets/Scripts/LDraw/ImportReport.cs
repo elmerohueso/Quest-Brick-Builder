@@ -145,37 +145,49 @@ namespace LDrawImport
                     break;
 
                 case PartMatchKind.Missing:
+                {
+                    // A moved-only part names the stub that exists so the log says which file LDraw moved.
+                    bool onlyMoved = row.Match.MissingReason == PartMissingReason.OnlyMoved;
                     report.AddIssue(new ImportIssue
                     {
                         Kind = ImportIssueKind.Error,
-                        Reason = row.Match.MissingReason == PartMissingReason.OnlyMoved
+                        Reason = onlyMoved
                             ? ImportIssueReason.NoUsableMapping
                             : ImportIssueReason.NoLdrawFile,
                         PartNumber = row.PartNumber,
                         PartName = row.PartName,
-                        LDrawId = row.Match.Id,
-                        LDrawDescription = row.LDrawDescription,
+                        LDrawId = onlyMoved ? row.Match.SourceId : null,
+                        LDrawDescription = onlyMoved ? row.LDrawDescription : null,
                         ColorName = row.ColorName,
                         ColorCode = row.ColorCode,
                         Quantity = row.Quantity,
                     });
                     break;
+                }
             }
         }
 
         /// <summary>Records an LDraw file that would not parse, against the inventory row(s) that resolved to it.</summary>
-        public static void AddParseFailure(ImportReport report, IEnumerable<ImportRow> rows, string ldrawId, string message)
+        public static void AddParseFailure(ImportReport report, IEnumerable<ImportRow> rows, string ldrawId, string message,
+                                           string ldrawDescription = null)
         {
             bool mapped = false;
             foreach (ImportRow row in rows)
             {
                 if (!IsResolvedTo(row, ldrawId))
                     continue;
-                report.AddIssue(ErrorFromRow(row, ImportIssueReason.ParseFailed, ldrawId, message));
+                ImportIssue issue = ErrorFromRow(row, ImportIssueReason.ParseFailed, ldrawId, message);
+                if (string.IsNullOrEmpty(issue.LDrawDescription))
+                    issue.LDrawDescription = ldrawDescription;
+                report.AddIssue(issue);
                 mapped = true;
             }
             if (!mapped)
-                report.AddIssue(UnmappedError(ldrawId, ImportIssueReason.ParseFailed, message));
+            {
+                ImportIssue issue = UnmappedError(ldrawId, ImportIssueReason.ParseFailed, message);
+                issue.LDrawDescription = ldrawDescription;
+                report.AddIssue(issue);
+            }
         }
 
         /// <summary>Records a part that built but was missing sub-files, against the inventory row(s) that resolved to it.</summary>
@@ -263,6 +275,22 @@ namespace LDrawImport
 
         public static string FormatSummary(ImportReport report)
             => $"SUMMARY {report.PieceCount} pieces | {report.StandInCount} stand-ins ({report.BrickLinkCount} BrickLink) | {report.MissingCount} missing";
+
+        /// <summary>
+        /// The end of the headset message: only what needs saying. Compare the whole log, which always lists
+        /// all three counts.
+        /// </summary>
+        public static string ProblemSummary(ImportReport report)
+        {
+            if (report.StandInCount == 0 && report.MissingCount == 0)
+                return ". The import was exact";
+            if (report.StandInCount == 0)
+                return $". {report.MissingCount} missing";
+            string summary = $". {report.StandInCount} stand-ins ({report.BrickLinkCount} BrickLink)";
+            if (report.MissingCount > 0)
+                summary += $", {report.MissingCount} missing";
+            return summary;
+        }
 
         public static string FormatIssue(ImportIssue issue)
         {

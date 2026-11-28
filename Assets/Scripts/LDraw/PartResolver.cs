@@ -100,12 +100,12 @@ namespace LDrawImport
                     return new PartMatch(PartMatchKind.BrickLink, id, id, PartMissingReason.None);
             }
 
-            // 4. missing
+            // 4. missing: a moved stub still names the file that exists, for the report.
             string sourceId = candidates.Length > 0 ? candidates[0] : part.PartNumber;
             foreach (string id in candidates)
             {
                 if (firstLine(id) != null)
-                    return new PartMatch(PartMatchKind.Missing, null, sourceId, PartMissingReason.OnlyMoved);
+                    return new PartMatch(PartMatchKind.Missing, null, id, PartMissingReason.OnlyMoved);
             }
             return new PartMatch(PartMatchKind.Missing, null, sourceId, PartMissingReason.NoFile);
         }

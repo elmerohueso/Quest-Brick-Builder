@@ -233,7 +233,7 @@ public class SetDownloadMenu : MonoBehaviour
             {
                 string message = summary + ". Find it under Build a Set or Build It Yourself";
                 if (report != null && report.Issues.Count > 0)
-                    message += "\nDetails: " + ImportErrorLog.Path;
+                    message += "\nDetails: " + ImportErrorLog.LogPath;
                 _sandbox.ShowMessage(message);
             });
     }

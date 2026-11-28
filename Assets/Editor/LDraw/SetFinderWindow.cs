@@ -251,7 +251,8 @@ public class SetFinderWindow : EditorWindow
             foreach (ImportPartResult part in results)
             {
                 if (part.Error != null)
-                    ImportReportBuilder.AddParseFailure(report, fetched.Rows, part.Id, part.Error);
+                    ImportReportBuilder.AddParseFailure(report, fetched.Rows, part.Id, part.Error,
+                                                        fetched.Lookup.Description(part.Id));
                 if (part.MissingFiles.Count > 0)
                     ImportReportBuilder.AddMissingSubparts(report, fetched.Rows, part.Id, part.Description, part.MissingFiles);
             }
@@ -283,6 +284,7 @@ public class SetFinderWindow : EditorWindow
         public List<SetData.InventoryItem> Inventory;
         public List<ImportRow> Rows;
         public ImportReport Report;
+        public PartLookup Lookup;
     }
 
     static async Task<FetchedInventory> FetchInventory(string setNumber, string libraryRoot, StringBuilder log)
@@ -290,7 +292,7 @@ public class SetFinderWindow : EditorWindow
         var totals = new Dictionary<(string, int), int>();
         var unmapped = new HashSet<string>();
         var rows = new List<ImportRow>();
-        var descriptions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var lookup = new PartLookup(libraryRoot);
         ImportReport report = ImportReportBuilder.CreateReport(setNumber, null);
         string url = $"{RebrickableApi}sets/{setNumber}/parts/?page_size=500&inc_part_details=1&inc_color_details=1&inc_minifig_parts=1";
 
@@ -303,15 +305,17 @@ public class SetFinderWindow : EditorWindow
                     continue;
 
                 // Rebrickable's part and color numbers differ from LDraw's; use their LDraw cross-references.
-                PartMatch match = PickLDrawPart(entry.part, libraryRoot);
+                PartMatch match = lookup.Resolve(new PartIdentity(entry.part.part_num, entry.part.name,
+                                                                  entry.part.external_ids?.LDraw,
+                                                                  entry.part.external_ids?.BrickLink));
                 int[] colors = entry.color.external_ids?.LDraw?.ext_ids;
                 bool hasLdrawColor = colors != null && colors.Length > 0;
                 int colorCode = hasLdrawColor ? colors[0] : 16;
                 // The log shows the LDraw code, or the Rebrickable color id when the color has no LDraw code.
-                int reportColorCode = hasLdrawColor ? colorCode : entry.color.id;
+                int reportColorCode = hasLdrawColor ? colorCode : entry.color?.id ?? 9999;
                 string description = match.Kind == PartMatchKind.Exact || match.Id == null
                     ? null
-                    : Description(match.Id, libraryRoot, descriptions);
+                    : lookup.Description(match.Id);
                 var row = new ImportRow(entry.part.part_num, entry.part.name, entry.color.name,
                                         reportColorCode, entry.quantity, match, description);
                 rows.Add(row);
@@ -340,38 +344,8 @@ public class SetFinderWindow : EditorWindow
                                .OrderBy(i => i.partId).ThenBy(i => i.colorCode).ToList(),
             Rows = rows,
             Report = report,
+            Lookup = lookup,
         };
-    }
-
-    // Rebrickable may list several LDraw numbers for one part, including old ones LDraw has since renamed
-    // ("~Moved to ..."). The shared resolver prefers a current part or a plain/BrickLink stand-in, so each
-    // part is imported once; a missing part is left out rather than imported as an empty mesh.
-    static PartMatch PickLDrawPart(PartInfo part, string libraryRoot)
-    {
-        var identity = new PartIdentity(part.part_num, part.name,
-            part.external_ids?.LDraw, part.external_ids?.BrickLink);
-        return PartResolver.Resolve(identity, id =>
-        {
-            string path = LDrawParser.FindPartFile(libraryRoot, id);
-            if (path == null)
-                return null;
-            string[] lines = LDrawParser.Files.ReadAllLines(path);
-            return lines.Length > 0 ? lines[0] : "";
-        });
-    }
-
-    // The LDraw name shown for a stand-in, read once per id (the same stand-in can appear in several colors).
-    static string Description(string id, string libraryRoot, Dictionary<string, string> cache)
-    {
-        if (cache.TryGetValue(id, out string description))
-            return description;
-        string path = LDrawParser.FindPartFile(libraryRoot, id);
-        string[] lines = path != null ? LDrawParser.Files.ReadAllLines(path) : null;
-        description = lines != null && lines.Length > 0
-            ? ImportReportBuilder.DescriptionFromFirstLine(lines[0])
-            : null;
-        cache[id] = description;
-        return description;
     }
 
     // The OMR's license requires crediting each model's author.
