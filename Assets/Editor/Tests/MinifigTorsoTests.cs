@@ -5,7 +5,7 @@ namespace LDrawImport.Tests
 {
     public class MinifigTorsoTests
     {
-        static void AssertPart(TorsoExpansion expansion, string id, int colorCode, int quantity)
+        static void AssertPart(AssemblyExpansion expansion, string id, int colorCode, int quantity)
         {
             foreach (ExpandedPart part in expansion.Parts)
             {
@@ -23,7 +23,7 @@ namespace LDrawImport.Tests
         [TestCase("973c23h02pr0001", 84, 84, 78)]
         public void HomeAloneTorsoExpands(string partNumber, int torsoColor, int armColor, int handColor)
         {
-            TorsoExpansion expansion = MinifigTorso.Expand(partNumber, "973", torsoColor, 1);
+            AssemblyExpansion expansion = MinifigTorso.Expand(partNumber, "973", torsoColor, 1);
 
             Assert.IsTrue(expansion.Expanded);
             Assert.AreEqual(4, expansion.Parts.Length);
@@ -39,7 +39,7 @@ namespace LDrawImport.Tests
         [Test]
         public void QuantityMultipliesEveryPart()
         {
-            TorsoExpansion expansion = MinifigTorso.Expand("973c03h02", "973", 0, 5);
+            AssemblyExpansion expansion = MinifigTorso.Expand("973c03h02", "973", 0, 5);
 
             Assert.IsTrue(expansion.Expanded);
             AssertPart(expansion, "973", 0, 5);
@@ -52,7 +52,7 @@ namespace LDrawImport.Tests
         [Test]
         public void PlainAssemblyWithoutPrintExpands()
         {
-            TorsoExpansion expansion = MinifigTorso.Expand("973c27h27", "973", 15, 1);
+            AssemblyExpansion expansion = MinifigTorso.Expand("973c27h27", "973", 15, 1);
 
             Assert.IsTrue(expansion.Expanded);
             AssertPart(expansion, "973", 15, 1);
@@ -81,7 +81,7 @@ namespace LDrawImport.Tests
         [Test]
         public void UnknownArmCodeFallsBackToTheTorsoColor()
         {
-            TorsoExpansion expansion = MinifigTorso.Expand("973c99h02", "973", 0, 1);
+            AssemblyExpansion expansion = MinifigTorso.Expand("973c99h02", "973", 0, 1);
 
             Assert.IsTrue(expansion.Expanded);
             AssertPart(expansion, "3818", 0, 1);
@@ -94,7 +94,7 @@ namespace LDrawImport.Tests
         [Test]
         public void UnknownHandCodeFallsBackToTheTorsoColor()
         {
-            TorsoExpansion expansion = MinifigTorso.Expand("973c03h99", "973", 0, 1);
+            AssemblyExpansion expansion = MinifigTorso.Expand("973c03h99", "973", 0, 1);
 
             Assert.IsTrue(expansion.Expanded);
             AssertPart(expansion, "3818", 0, 1);

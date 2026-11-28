@@ -191,7 +191,9 @@ The owner is new to Unity, so give click-by-click editor instructions when Unity
   `Remove` deletes downloads, hides built-ins). `Sandbox.FindPart` falls back to `PartStore.Find`; `HasPart` doesn't load.
   Minifig torso assemblies (`973cXXhYY…`) expand at import to `973` + one `3818` + one `3819` + two `3820`
   (`MinifigTorso`/`MinifigColors`); the arm/hand colors come from Rebrickable's minifig codes, and the log detail
-  names them. Printed torsos stay plain until ticket 09.
+  names them. Minifig lower assemblies expand to `3815` hips + legs (`MinifigLegs`): `970cXX` gives
+  `3816`/`3817`, medium `37364cXX` gives `37365`/`37366`; the row color is the hips and `cXX` is the legs.
+  Short/long legs are one-piece LDraw parts. Printed minifig parts stay plain until ticket 09.
   Typing uses `VirtualKeyboard.cs` (the game's own laser-clicked key panel): TouchScreenKeyboard opened nothing from
   these screens on the Quest (Oct 23), even unsecured. (ModelMenu Rename still uses the system keyboard.)
   `Sandbox.StartMenuVersion` lets the menu redraw only while one of its screens is showing. Offline check (Oct 2026):
