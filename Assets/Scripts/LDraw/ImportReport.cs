@@ -104,9 +104,10 @@ namespace LDrawImport
         public static ImportReport CreateReport(string setNumber, string setTitle)
             => new ImportReport { SetNumber = setNumber, SetTitle = setTitle, StartedAt = DateTime.Now };
 
-        public static void AddRow(ImportReport report, ImportRow row)
+        public static void AddRow(ImportReport report, ImportRow row,
+                                  string standInDetail = null, int buildableQuantity = -1)
         {
-            report.PieceCount += row.Quantity;
+            report.PieceCount += buildableQuantity >= 0 ? buildableQuantity : row.Quantity;
             switch (row.Match.Kind)
             {
                 case PartMatchKind.Exact:
@@ -125,6 +126,7 @@ namespace LDrawImport
                         ColorName = row.ColorName,
                         ColorCode = row.ColorCode,
                         Quantity = row.Quantity,
+                        Detail = standInDetail,
                     });
                     break;
 
@@ -323,7 +325,9 @@ namespace LDrawImport
                 case ImportIssueReason.MissingSubparts:
                     return "missing subparts: " + OneLine(issue.Detail);
                 case ImportIssueReason.PlainStandIn:
-                    return "plain";
+                    return string.IsNullOrEmpty(issue.Detail)
+                        ? "plain"
+                        : "plain: " + OneLine(issue.Detail);
                 case ImportIssueReason.BrickLinkStandIn:
                     return issue.Review ? "bricklink REVIEW" : "bricklink";
                 default:

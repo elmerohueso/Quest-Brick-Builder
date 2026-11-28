@@ -189,6 +189,9 @@ The owner is new to Unity, so give click-by-click editor instructions when Unity
   meshes + `PartStore` files (`persistentDataPath/Parts/<id>.part`, versioned binary) on the main thread, then
   `SetData.SaveDownloaded` (`Sets/<set>.json`; `LoadAll` merges, a download replaces a built-in set of the same number;
   `Remove` deletes downloads, hides built-ins). `Sandbox.FindPart` falls back to `PartStore.Find`; `HasPart` doesn't load.
+  Minifig torso assemblies (`973cXXhYY…`) expand at import to `973` + one `3818` + one `3819` + two `3820`
+  (`MinifigTorso`/`MinifigColors`); the arm/hand colors come from Rebrickable's minifig codes, and the log detail
+  names them. Printed torsos stay plain until ticket 09.
   Typing uses `VirtualKeyboard.cs` (the game's own laser-clicked key panel): TouchScreenKeyboard opened nothing from
   these screens on the Quest (Oct 23), even unsecured. (ModelMenu Rename still uses the system keyboard.)
   `Sandbox.StartMenuVersion` lets the menu redraw only while one of its screens is showing. Offline check (Oct 2026):

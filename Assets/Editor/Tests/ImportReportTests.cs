@@ -247,5 +247,35 @@ namespace LDrawImport.Tests
                     File.Delete(path);
             }
         }
+
+        [Test]
+        public void PlainStandInDetailIsAppendedToTheReason()
+        {
+            ImportReport report = Report();
+            ImportReportBuilder.AddRow(report,
+                Row("973c03h02pr0002", "Torso assembly", "Black", 0, 1,
+                    Match(PartMatchKind.Plain, "973"), "Minifig Torso"),
+                "arms 3818/3819 (0), hands 3820 (78)", 5);
+
+            string[] lines = ImportReportText.FormatBlock(report).Split('\n');
+
+            Assert.AreEqual(5, report.PieceCount);
+            Assert.AreEqual(1, report.Issues[0].Quantity);
+            Assert.AreEqual("STAND-IN 973c03h02pr0002 | Torso assembly | x1 Black (0) -> 973 | Minifig Torso | plain: arms 3818/3819 (0), hands 3820 (78)", lines[2]);
+        }
+
+        [Test]
+        public void BuildableQuantityDoesNotChangeTheIssueQuantity()
+        {
+            ImportReport report = Report();
+            ImportReportBuilder.AddRow(report,
+                Row("973c03h02pr0002", "Torso assembly", "Black", 0, 1,
+                    Match(PartMatchKind.Plain, "973"), "Minifig Torso"),
+                "arms 3818/3819 (0), hands 3820 (78)", 5);
+
+            Assert.AreEqual(5, report.PieceCount);
+            Assert.AreEqual(1, report.PlainCount);
+            Assert.AreEqual(1, report.Issues[0].Quantity);
+        }
     }
 }
