@@ -318,8 +318,11 @@ public class SetFinderWindow : EditorWindow
                     : lookup.Description(match.Id);
                 var row = new ImportRow(entry.part.part_num, entry.part.name, entry.color.name,
                                         reportColorCode, entry.quantity, match, description);
+                TorsoExpansion expansion = MinifigTorso.Expand(entry.part.part_num, match.Id, colorCode, entry.quantity);
                 rows.Add(row);
-                ImportReportBuilder.AddRow(report, row);
+                ImportReportBuilder.AddRow(report, row,
+                    expansion.Expanded ? expansion.Detail : null,
+                    expansion.Expanded ? expansion.PieceCount : -1);
                 if (match.Kind == PartMatchKind.Missing)
                     continue;
 
@@ -327,8 +330,21 @@ public class SetFinderWindow : EditorWindow
                 if (colorCode == 16)
                     unmapped.Add(entry.color.name);
 
-                var key = (partId.ToLowerInvariant(), colorCode);
-                totals[key] = totals.TryGetValue(key, out int quantity) ? quantity + entry.quantity : entry.quantity;
+                if (expansion.Expanded)
+                {
+                    foreach (ExpandedPart part in expansion.Parts)
+                    {
+                        var partKey = (part.Id.ToLowerInvariant(), part.ColorCode);
+                        totals[partKey] = totals.TryGetValue(partKey, out int existing)
+                            ? existing + part.Quantity
+                            : part.Quantity;
+                    }
+                }
+                else
+                {
+                    var key = (partId.ToLowerInvariant(), colorCode);
+                    totals[key] = totals.TryGetValue(key, out int quantity) ? quantity + entry.quantity : entry.quantity;
+                }
             }
             url = string.IsNullOrEmpty(page.next) ? null : page.next;
             if (url != null)
