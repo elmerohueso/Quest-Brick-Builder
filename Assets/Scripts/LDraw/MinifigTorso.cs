@@ -19,7 +19,7 @@ namespace LDrawImport
     }
 
     /// <summary>The pieces and log detail for one 973cXXhYY… inventory row.</summary>
-    public sealed class TorsoExpansion
+    public sealed class AssemblyExpansion
     {
         public bool Expanded;
         public ExpandedPart[] Parts = Array.Empty<ExpandedPart>();
@@ -68,11 +68,11 @@ namespace LDrawImport
         /// Expands the row when it is a torso assembly and the resolver found the plain torso 973.
         /// Returns an empty expansion otherwise, so printed/composite torsos are left untouched.
         /// </summary>
-        public static TorsoExpansion Expand(string partNumber, string resolvedId, int torsoColorCode, int quantity)
+        public static AssemblyExpansion Expand(string partNumber, string resolvedId, int torsoColorCode, int quantity)
         {
             if (!TryParse(partNumber, out string armCode, out string handCode) ||
                 !string.Equals(resolvedId, "973", StringComparison.OrdinalIgnoreCase))
-                return new TorsoExpansion();
+                return new AssemblyExpansion();
 
             bool armKnown = MinifigColors.TryGet(armCode, out int knownArm);
             bool handKnown = MinifigColors.TryGet(handCode, out int knownHand);
@@ -86,7 +86,7 @@ namespace LDrawImport
                 ? $"hands 3820 ({handColor})"
                 : $"hands 3820 (torso color {torsoColorCode}; code {handCode} has no LDraw match)";
 
-            return new TorsoExpansion
+            return new AssemblyExpansion
             {
                 Expanded = true,
                 Detail = arms + ", " + hands,

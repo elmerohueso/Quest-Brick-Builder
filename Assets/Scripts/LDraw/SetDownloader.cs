@@ -286,7 +286,7 @@ public static class SetDownloader
                     : lookup.Description(match.Id);
                 var row = new ImportRow(entry.part.part_num, entry.part.name, entry.color?.name,
                                         reportColorCode, entry.quantity, match, description);
-                TorsoExpansion expansion = MinifigTorso.Expand(entry.part.part_num, match.Id, colorCode, entry.quantity);
+                AssemblyExpansion expansion = MinifigAssemblies.Expand(entry.part.part_num, match.Id, colorCode, entry.quantity);
                 rows.Add(row);
                 ImportReportBuilder.AddRow(report, row,
                     expansion.Expanded ? expansion.Detail : null,
