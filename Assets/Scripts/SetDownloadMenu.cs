@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using LDrawImport;
 using UnityEngine;
 
 /// <summary>
@@ -225,9 +226,16 @@ public class SetDownloadMenu : MonoBehaviour
         if (omrUrl == null)
             yield return SetDownloader.FindInstructions(set.set_num, u => omrUrl = u ?? "");
         string summary = null;
+        ImportReport report = null;
         yield return Run(SetDownloader.AddSet(set, omrUrl.Length > 0 ? omrUrl : null, _sandbox.HasPart, Progress,
-                                              s => summary = s, Failed),
-            () => _sandbox.ShowMessage(summary + ". Find it under Build a Set or Build It Yourself"));
+                                              (s, r) => { summary = s; report = r; }, Failed),
+            () =>
+            {
+                string message = summary + ". Find it under Build a Set or Build It Yourself";
+                if (report != null && report.Issues.Count > 0)
+                    message += "\nDetails: " + ImportErrorLog.LogPath;
+                _sandbox.ShowMessage(message);
+            });
     }
 
     // ---------- Long jobs ----------
