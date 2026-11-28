@@ -107,7 +107,9 @@ public class Sandbox : MonoBehaviour
     void OnDisable()
     {
         CancelUnlockPreview();
-        _leftPointer = null;
+        SetCueBallGreen(false);
+        _leftCueBall = null;
+        _leftCueBallRenderer = null;
     }
 
     void Start()
@@ -430,6 +432,7 @@ public class Sandbox : MonoBehaviour
             ToggleColorMenu();
         if (OVRInput.GetDown(OVRInput.RawButton.A))
             DuplicateHeld();
+        UpdateCueBallColor();
         if (OVRInput.GetDown(OVRInput.RawButton.X))
             PressX();
         if (_unlockPressed)
@@ -941,22 +944,27 @@ public class Sandbox : MonoBehaviour
     // X pointing at a locked piece previews that piece in green and unlocks only it on release. The press
     // decides the mode: pointing at a locked piece starts this, anywhere else does what X did before.
     bool _unlockPressed;      // the press belongs to the unlock feature, not ToggleLock
-    bool _unlockPreviewing;   // the press hit a locked piece, so X held follows the ball and X up may commit
+    bool _unlockPreviewing;   // the press hit a locked piece, so X held follows the cue ball and X up may commit
     Brick _unlockBody;
     int _unlockPiece = -1;
     Brick _unlockBrick;
     GameObject _unlockPreview;
     Material _unlockPreviewMaterial;
-    Transform _leftPointer;
+    Transform _leftCueBall;
+    MeshRenderer _leftCueBallRenderer;
+    MaterialPropertyBlock _cueBallBlock;
+    bool _cueBallGreen;
 
     const float UnlockPreviewScale = 1.02f;
-    const float UnlockPickRadius = 0.08f;
+    const float UnlockContactRadius = 0.02f;
     const int IgnoreRaycastLayer = 2;
     const int UnlockOverlapBufferSize = 64;
     readonly Collider[] _unlockOverlaps = new Collider[UnlockOverlapBufferSize];
     readonly HashSet<Brick> _unlockSeen = new HashSet<Brick>();
     static readonly int UnlockColorId = Shader.PropertyToID("_Color");
     static readonly int UnlockBaseColorId = Shader.PropertyToID("_BaseColor");
+    static readonly int UnlockRingColorId = Shader.PropertyToID("_RingColor");
+    static readonly Color CueBallGreen = new Color(0.2f, 1f, 0.3f, 1f);
     const string UnlockPreviewResource = "UnlockPreview";
     const string UnlockPreviewShader = "Quest Brick Builder/Unlock Preview";
 
@@ -982,8 +990,8 @@ public class Sandbox : MonoBehaviour
         SelectUnlockTarget(body, piece, brick);
     }
 
-    // X held: the preview follows the ball. Moving it near another locked piece selects that one; moving it
-    // away from all locked pieces clears the preview, and releasing then cancels.
+    // X held: the preview follows the cue ball. Moving it onto another locked piece selects that one; losing
+    // contact clears the preview, and releasing then cancels.
     void HoldX()
     {
         if (!TryFindUnlockTarget(out Brick body, out int piece, out Brick brick)
@@ -995,8 +1003,8 @@ public class Sandbox : MonoBehaviour
         SelectUnlockTarget(body, piece, brick);
     }
 
-    // X released: unlock the piece near the ball now, or cancel if the ball left the locked pieces. A press
-    // that started a preview never falls back to the old X action: that is the deliberate cancel.
+    // X released: unlock the piece under the cue ball now, or cancel if it lost contact. A press that started
+    // a preview never falls back to the old X action: that is the deliberate cancel.
     void ReleaseX()
     {
         if (!_unlockPressed)
@@ -1156,19 +1164,18 @@ public class Sandbox : MonoBehaviour
         ClearUnlockPreview();
     }
 
-    // The nearest locked piece to the left controller's grab ball, within the ball's pick radius. The ball
-    // is the pointer: touch it to the piece. Loose bricks, the controller/grab colliders, menus and the
-    // preview itself are ignored.
+    // The nearest locked piece in contact with the left controller's cue ball, within its contact radius.
+    // Loose bricks, the controller/grab colliders, menus and the preview itself are ignored.
     bool TryFindUnlockTarget(out Brick body, out int piece, out Brick brick)
     {
         body = null;
         piece = -1;
         brick = null;
-        Transform ball = LeftPointer();
+        Transform ball = LeftCueBall();
         if (ball == null)
             return false;
 
-        int count = Physics.OverlapSphereNonAlloc(ball.position, UnlockPickRadius, _unlockOverlaps,
+        int count = Physics.OverlapSphereNonAlloc(ball.position, UnlockContactRadius, _unlockOverlaps,
                                                  ~(1 << IgnoreRaycastLayer), QueryTriggerInteraction.Ignore);
         float best = float.MaxValue;
         _unlockSeen.Clear();
@@ -1214,8 +1221,8 @@ public class Sandbox : MonoBehaviour
         return body != null || brick != null;
     }
 
-    // Hand and controller colliders sit around the ball and would contend with every model; the preview itself
-    // must never become the next target either.
+    // Hand and controller colliders sit around the cue ball and would contend with every model; the preview
+    // itself must never become the next target either.
     bool IsIgnoredUnlockCollider(Collider collider)
     {
         if (_unlockPreview != null && collider.transform.IsChildOf(_unlockPreview.transform))
@@ -1227,43 +1234,66 @@ public class Sandbox : MonoBehaviour
             || collider.GetComponentInParent<GrabInteractor>() != null;
     }
 
-    // The left controller's grab ball, the sphere in front of the controller. The Interaction SDK menu ray
-    // is disabled while interacting with bricks, so the grab ball stays available for piece selection.
-    // Null when it isn't available (controller not tracked, hand mode), in which case X behaves as before.
-    Transform LeftPointer()
+    // The left controller's cue ball: the small visible OculusCursor at the controller tip. The SDK menu
+    // ray is disabled while interacting with bricks, but the cue ball stays available. Null when it isn't
+    // available (controller not tracked, hand mode), in which case X behaves as before.
+    Transform LeftCueBall()
     {
-        if (_leftPointer != null && _leftPointer.gameObject.activeInHierarchy)
-            return _leftPointer;
+        if (_leftCueBall != null && _leftCueBall.gameObject.activeInHierarchy)
+            return _leftCueBall;
 
-        _leftPointer = null;
-        foreach (GrabInteractor grab in FindObjectsByType<GrabInteractor>(FindObjectsSortMode.None))
+        _leftCueBall = null;
+        _leftCueBallRenderer = null;
+        _cueBallGreen = false;
+        foreach (RayInteractor ray in FindObjectsByType<RayInteractor>(FindObjectsSortMode.None))
         {
-            if (!grab.isActiveAndEnabled)
+            if (!ray.isActiveAndEnabled)
                 continue;
-            ControllerRef controller = grab.GetComponentInParent<ControllerRef>();
+            ControllerRef controller = ray.GetComponentInParent<ControllerRef>();
             if (controller == null || controller.Handedness != Handedness.Left || !controller.IsConnected)
                 continue;
 
-            Transform ball = FindGrabBall(grab);
-            if (ball != null && ball.gameObject.activeInHierarchy)
+            foreach (Transform child in ray.GetComponentsInChildren<Transform>(true))
             {
-                _leftPointer = ball;
+                if (child.name != "OculusCursor")
+                    continue;
+                _leftCueBall = child;
+                _leftCueBallRenderer = child.GetComponent<MeshRenderer>();
                 break;
             }
+            if (_leftCueBall != null)
+                break;
         }
-        return _leftPointer;
+        return _leftCueBall;
     }
 
-    // The grab location is normally a child called "ControllerGrabLocation"; fall back to its sphere collider.
-    static Transform FindGrabBall(GrabInteractor grab)
+    // Green while a locked piece is in contact; white otherwise. Only the left cue ball is tinted.
+    void UpdateCueBallColor()
     {
-        foreach (Transform child in grab.GetComponentsInChildren<Transform>(true))
+        if (LeftCueBall() == null)
         {
-            if (child.name == "ControllerGrabLocation")
-                return child;
+            SetCueBallGreen(false);
+            return;
         }
-        SphereCollider sphere = grab.GetComponentInChildren<SphereCollider>(true);
-        return sphere != null ? sphere.transform : null;
+        SetCueBallGreen(TryFindUnlockTarget(out _, out _, out _));
+    }
+
+    void SetCueBallGreen(bool green)
+    {
+        if (green == _cueBallGreen)
+            return;
+        _cueBallGreen = green;
+        if (_leftCueBallRenderer == null)
+            return;
+        if (!green)
+        {
+            _leftCueBallRenderer.SetPropertyBlock(null);
+            return;
+        }
+        _cueBallBlock ??= new MaterialPropertyBlock();
+        _cueBallBlock.SetColor(UnlockColorId, CueBallGreen);
+        _cueBallBlock.SetColor(UnlockRingColorId, CueBallGreen);
+        _leftCueBallRenderer.SetPropertyBlock(_cueBallBlock);
     }
 
     // X locks the loose pieces of a model into it (so they can't be knocked or pulled off), or, when the

@@ -85,10 +85,11 @@ The owner is new to Unity, so give click-by-click editor instructions when Unity
   default asset (2,048 px over 50 m, flickering); `Sandbox.ApplyShadows` sets 3 m at startup and Settings > Shadows
   turns lights' shadows off/on.
 - Locked sections: `Brick.LockedSection` (0 = loose; numbers count up in the order locked, `Brick.NewestSection`).
-  The press decides: touching the left controller's grab ball (the sphere in front of the controller; the menu ray
-  is off while interacting with bricks) to a locked piece starts an unlock preview (`Sandbox.PressX`/`HoldX`/
-  `ReleaseX`) and release unlocks only that piece; moving off all locked pieces cancels and never falls back to
-  `ToggleLock`. The ball picks the nearest locked piece within about 8 cm, not a forward ray. A locked body held in either hand shows "Put the model down to unlock a piece" and consumes the
+  The press decides: touching the left controller's cue ball (the visible `OculusCursor` at the tip; the SDK menu
+  ray is off while interacting with bricks) to a locked piece turns it green and starts an unlock preview
+  (`Sandbox.PressX`/`HoldX`/`ReleaseX`); release unlocks only that piece, losing contact cancels and never falls
+  back to `ToggleLock`. With a white cue ball X does the old lock/join/unlock-newest path. The cue ball picks the
+  nearest locked piece within about 2 cm, not a forward ray; only the left cue ball is tinted, via a property block. A locked body held in either hand shows "Put the model down to unlock a piece" and consumes the
   press. Otherwise X (`Sandbox.ToggleLock`) on the held model, else the one within 12 cm of the left controller
   (`Brick.Nearest`, `Brick.WholeModel`): locks its loose bricks as a new section, or if none are loose unlocks the
   newest section.
