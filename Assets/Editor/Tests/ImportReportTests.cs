@@ -105,6 +105,57 @@ namespace LDrawImport.Tests
         }
 
         [Test]
+        public void MissingOnlyMovedNamesTheMovedStub()
+        {
+            ImportReport report = Report();
+            var row = new ImportRow("970c00", "Hips and Legs", "Black", 0, 2,
+                                    new PartMatch(PartMatchKind.Missing, null, "970c00", PartMissingReason.OnlyMoved),
+                                    "~Moved to 3815c01");
+            ImportReportBuilder.AddRow(report, row);
+
+            string[] lines = ImportReportText.FormatBlock(report).Split('\n');
+
+            Assert.AreEqual("ERROR 970c00 | Hips and Legs | x2 Black (0) -> 970c00 | ~Moved to 3815c01 | no usable LDraw mapping", lines[2]);
+        }
+
+        [Test]
+        public void ParseFailureFallsBackToTheLdrawDescription()
+        {
+            var rows = new List<ImportRow>
+            {
+                Row("12345", "Some Part", "Black", 0, 2, Match(PartMatchKind.Exact, "12345")),
+            };
+            ImportReport report = Report();
+            foreach (ImportRow row in rows)
+                ImportReportBuilder.AddRow(report, row);
+
+            ImportReportBuilder.AddParseFailure(report, rows, "12345", "bad line", "Brick 2 x 4");
+            ImportReportBuilder.AddParseFailure(report, rows, "67890", "bad line", "Plate 1 x 2");
+
+            string[] lines = ImportReportText.FormatBlock(report).Split('\n');
+
+            Assert.AreEqual("ERROR 12345 | Some Part | x2 Black (0) -> 12345 | Brick 2 x 4 | parse failed: bad line", lines[2]);
+            StringAssert.Contains("-> 67890 | Plate 1 x 2 | parse failed: bad line", lines[3]);
+        }
+
+        [TestCase(0, 0, ". The import was exact")]
+        [TestCase(15, 0, ". 15 stand-ins (2 BrickLink)")]
+        [TestCase(0, 2, ". 2 missing")]
+        [TestCase(15, 2, ". 15 stand-ins (2 BrickLink), 2 missing")]
+        public void ProblemSummarySaysOnlyWhatHappened(int standIns, int missing, string expected)
+        {
+            ImportReport report = Report();
+            if (standIns > 0)
+            {
+                report.BrickLinkCount = 2;
+                report.PlainCount = standIns - 2;
+            }
+            report.MissingCount = missing;
+
+            Assert.AreEqual(expected, ImportReportText.ProblemSummary(report));
+        }
+
+        [Test]
         public void ReportWithNoIssuesWritesSummaryOnly()
         {
             ImportReport report = Report();
@@ -161,6 +212,34 @@ namespace LDrawImport.Tests
                     Assert.IsTrue(line.StartsWith("=== ") || line.StartsWith("SUMMARY ") || line.StartsWith("STAND-IN "),
                                   "Partial line after the cap: " + (line.Length > 40 ? line.Substring(0, 40) : line));
                 }
+            }
+            finally
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+        }
+        [Test]
+        public void CapKeepsAFileWithOneVeryLongLineUnder200Kb()
+        {
+            string path = TempPath();
+            try
+            {
+                ImportReport report = Report();
+                report.AddIssue(new ImportIssue
+                {
+                    Kind = ImportIssueKind.Error,
+                    Reason = ImportIssueReason.NoLdrawFile,
+                    PartNumber = "78834",
+                    PartName = new string('x', 250 * 1024),
+                    ColorName = "[No Color/Any Color]",
+                    ColorCode = 9999,
+                    Quantity = 1,
+                });
+
+                ImportErrorLog.Write(report, path);
+
+                Assert.LessOrEqual(new FileInfo(path).Length, ImportErrorLog.MaxBytes);
             }
             finally
             {

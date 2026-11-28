@@ -101,6 +101,20 @@ namespace LDrawImport.Tests
             Assert.IsFalse(match.Review);
         }
 
+        // 6b. When every usable candidate is a moved stub, the report names the stub that actually exists.
+        [Test]
+        public void OnlyMovedNamesTheFirstCandidateThatHasAFile()
+        {
+            PartMatch match = PartResolver.Resolve(
+                Part("print1", new[] { "absent", "moved" }),
+                Library(("moved", Moved)));
+
+            Assert.AreEqual(PartMatchKind.Missing, match.Kind);
+            Assert.IsNull(match.Id);
+            Assert.AreEqual(PartMissingReason.OnlyMoved, match.MissingReason);
+            Assert.AreEqual("moved", match.SourceId);
+        }
+
         // 7.
         [Test]
         public void NoFileAnywhereReturnsMissingNoFile()

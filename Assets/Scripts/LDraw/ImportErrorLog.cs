@@ -13,12 +13,12 @@ public static class ImportErrorLog
     public const int MaxBytes = 200 * 1024;
 
     /// <summary>The file imports are appended to (the editor's own persistent data folder when in the editor).</summary>
-    public static string Path => System.IO.Path.Combine(Application.persistentDataPath, "import-errors.log");
+    public static string LogPath => System.IO.Path.Combine(Application.persistentDataPath, "import-errors.log");
 
     /// <summary>Appends one report block. Returns the path written to (also on failure, after a warning).</summary>
     public static string Write(ImportReport report, string path = null)
     {
-        path = path ?? Path;
+        path = path ?? LogPath;
         try
         {
             string folder = System.IO.Path.GetDirectoryName(path);
@@ -34,7 +34,8 @@ public static class ImportErrorLog
         return path;
     }
 
-    // Keeps the last MaxBytes bytes, starting at a line boundary; works on UTF-8 bytes so no character is cut.
+    // Keeps the file at or under MaxBytes, starting at a line boundary when there is one in the tail. Works on
+    // UTF-8 bytes so no character is cut; a fragment of a line that alone exceeds the cap is acceptable.
     static void CapToTail(string path)
     {
         if (new FileInfo(path).Length <= MaxBytes)
@@ -43,19 +44,19 @@ public static class ImportErrorLog
         byte[] bytes = File.ReadAllBytes(path);
         int start = bytes.Length - MaxBytes;
         int newline = Array.IndexOf(bytes, (byte)'\n', start);
-        if (newline >= 0)
+        if (newline >= 0 && newline < bytes.Length - 1)
         {
             start = newline + 1;
         }
-        else
+        else if (newline == bytes.Length - 1 && newline > start)
         {
-            // The kept tail has no line break: keep the last whole line rather than a fragment.
-            int last = Array.LastIndexOf(bytes, (byte)'\n');
-            start = last >= 0 ? last + 1 : 0;
+            // The newline is the file's last byte, so starting after it would empty the file. Keep the whole
+            // last line instead when it fits: start after the newline that precedes it.
+            int previous = Array.LastIndexOf(bytes, (byte)'\n', newline - 1, newline - start);
+            if (previous >= start)
+                start = previous + 1;
         }
 
-        if (start <= 0)
-            return;
         var tail = new byte[bytes.Length - start];
         Array.Copy(bytes, start, tail, 0, tail.Length);
         File.WriteAllBytes(path, tail);
