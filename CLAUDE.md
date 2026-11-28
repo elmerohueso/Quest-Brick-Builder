@@ -89,7 +89,7 @@ The owner is new to Unity, so give click-by-click editor instructions when Unity
   ray is off while interacting with bricks) to a locked piece turns it green and starts an unlock preview
   (`Sandbox.PressX`/`HoldX`/`ReleaseX`); release unlocks only that piece, losing contact cancels and never falls
   back to `ToggleLock`. With a white cue ball X does the old lock/join/unlock-newest path. The cue ball picks the
-  nearest locked piece within about 2 cm, not a forward ray; only the left cue ball is tinted, via a property block. A locked body held in either hand shows "Put the model down to unlock a piece" and consumes the
+  nearest locked piece within about 3 cm, not a forward ray; only the left cue ball is tinted, via a property block. A locked body held in either hand shows "Put the model down to unlock a piece" and consumes the
   press. Otherwise X (`Sandbox.ToggleLock`) on the held model, else the one within 12 cm of the left controller
   (`Brick.Nearest`, `Brick.WholeModel`): locks its loose bricks as a new section, or if none are loose unlocks the
   newest section.

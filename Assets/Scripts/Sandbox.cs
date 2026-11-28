@@ -956,7 +956,7 @@ public class Sandbox : MonoBehaviour
     bool _cueBallGreen;
 
     const float UnlockPreviewScale = 1.02f;
-    const float UnlockContactRadius = 0.02f;
+    const float UnlockContactRadius = 0.03f;
     const int IgnoreRaycastLayer = 2;
     const int UnlockOverlapBufferSize = 64;
     readonly Collider[] _unlockOverlaps = new Collider[UnlockOverlapBufferSize];
@@ -1235,8 +1235,9 @@ public class Sandbox : MonoBehaviour
     }
 
     // The left controller's cue ball: the small visible OculusCursor at the controller tip. The SDK menu
-    // ray is disabled while interacting with bricks, but the cue ball stays available. Null when it isn't
-    // available (controller not tracked, hand mode), in which case X behaves as before.
+    // ray is disabled while interacting with bricks, and the RayInteractor itself may be inactive, so find
+    // the cursor by its material and take the one nearest the left hand. Null when it isn't available
+    // (controller not tracked, hand mode), in which case X behaves as before.
     Transform LeftCueBall()
     {
         if (_leftCueBall != null && _leftCueBall.gameObject.activeInHierarchy)
@@ -1245,24 +1246,37 @@ public class Sandbox : MonoBehaviour
         _leftCueBall = null;
         _leftCueBallRenderer = null;
         _cueBallGreen = false;
-        foreach (RayInteractor ray in FindObjectsByType<RayInteractor>(FindObjectsSortMode.None))
-        {
-            if (!ray.isActiveAndEnabled)
-                continue;
-            ControllerRef controller = ray.GetComponentInParent<ControllerRef>();
-            if (controller == null || controller.Handedness != Handedness.Left || !controller.IsConnected)
-                continue;
+        Vector3 leftHand = WristInventory.HandPosition(0);
+        float best = float.MaxValue;
 
-            foreach (Transform child in ray.GetComponentsInChildren<Transform>(true))
+        foreach (MeshRenderer renderer in FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
+        {
+            Material material = renderer.sharedMaterial;
+            if (material == null || material.name.IndexOf("OculusCursor", System.StringComparison.OrdinalIgnoreCase) < 0)
+                continue;
+            float distance = (renderer.transform.position - leftHand).sqrMagnitude;
+            if (distance < best)
             {
-                if (child.name != "OculusCursor")
-                    continue;
-                _leftCueBall = child;
-                _leftCueBallRenderer = child.GetComponent<MeshRenderer>();
-                break;
+                best = distance;
+                _leftCueBall = renderer.transform;
+                _leftCueBallRenderer = renderer;
             }
-            if (_leftCueBall != null)
-                break;
+        }
+        if (_leftCueBall != null)
+            return _leftCueBall;
+
+        // Fallback for a rig whose cursor object is named but has a different material.
+        foreach (Transform candidate in FindObjectsByType<Transform>(FindObjectsSortMode.None))
+        {
+            if (candidate.name != "OculusCursor" && candidate.name != "ControllerPointerPose")
+                continue;
+            float distance = (candidate.position - leftHand).sqrMagnitude;
+            if (distance < best)
+            {
+                best = distance;
+                _leftCueBall = candidate;
+                _leftCueBallRenderer = candidate.GetComponent<MeshRenderer>();
+            }
         }
         return _leftCueBall;
     }
