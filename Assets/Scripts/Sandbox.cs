@@ -1783,11 +1783,21 @@ public class Sandbox : MonoBehaviour
         if (_message != null)
             Destroy(_message);
 
+        // One line keeps the original size; more lines make the box (and its text) taller so they all show.
+        int lines = 1;
+        foreach (char c in text ?? "")
+        {
+            if (c == '\n')
+                lines++;
+        }
+        float textHeight = 0.02f * lines;
+        float boxHeight = Mathf.Max(0.035f, textHeight + 0.015f);
+
         _message = new GameObject("Message");
         (Vector3 position, Quaternion rotation) = InFrontOfUser(0f, -0.12f, 0.6f);
         _message.transform.SetPositionAndRotation(position, rotation);
-        MenuStyle.CreateBox(_message.transform, "Background", new Vector3(0f, 0f, 0.002f), new Vector3(0.28f, 0.035f, 0.004f), MenuStyle.Panel);
-        MenuStyle.CreateText(_message.transform, text, new Vector3(0f, 0f, -0.001f), new Vector2(0.26f, 0.02f));
+        MenuStyle.CreateBox(_message.transform, "Background", new Vector3(0f, 0f, 0.002f), new Vector3(0.28f, boxHeight, 0.004f), MenuStyle.Panel);
+        MenuStyle.CreateText(_message.transform, text, new Vector3(0f, 0f, -0.001f), new Vector2(0.26f, textHeight));
         Destroy(_message, 2.5f);
     }
 
