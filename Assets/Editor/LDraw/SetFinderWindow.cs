@@ -274,7 +274,10 @@ public class SetFinderWindow : EditorWindow
                     continue;
 
                 // Rebrickable's part and color numbers differ from LDraw's; use their LDraw cross-references.
-                string partId = PickLDrawPart(entry.part, libraryRoot);
+                PartMatch match = PickLDrawPart(entry.part, libraryRoot);
+                if (match.Kind == PartMatchKind.Missing)
+                    continue;
+                string partId = match.Id;
                 int colorCode = entry.color.external_ids?.LDraw?.ext_ids != null && entry.color.external_ids.LDraw.ext_ids.Length > 0
                     ? entry.color.external_ids.LDraw.ext_ids[0]
                     : 16;
@@ -297,50 +300,20 @@ public class SetFinderWindow : EditorWindow
     }
 
     // Rebrickable may list several LDraw numbers for one part, including old ones LDraw has since renamed
-    // ("~Moved to ..."). Prefer a current part that's in the library, so each part is imported once.
-    static string PickLDrawPart(PartInfo part, string libraryRoot)
+    // ("~Moved to ..."). The shared resolver prefers a current part or a plain/BrickLink stand-in, so each
+    // part is imported once; a missing part is left out rather than imported as an empty mesh.
+    static PartMatch PickLDrawPart(PartInfo part, string libraryRoot)
     {
-        string[] candidates = part.external_ids?.LDraw != null && part.external_ids.LDraw.Length > 0
-            ? part.external_ids.LDraw
-            : new[] { part.part_num };
-
-        foreach (string id in candidates)
+        var identity = new PartIdentity(part.part_num, part.name,
+            part.external_ids?.LDraw, part.external_ids?.BrickLink);
+        return PartResolver.Resolve(identity, id =>
         {
             string path = LDrawParser.FindPartFile(libraryRoot, id);
             if (path == null)
-                continue;
-            string firstLine = File.ReadLines(path).FirstOrDefault() ?? "";
-            if (!firstLine.StartsWith("0 ~Moved"))
-                return id;
-        }
-        foreach (string id in candidates)
-        {
-            if (LDrawParser.FindPartFile(libraryRoot, id) != null)
-                return id;
-        }
-
-        // No LDraw version of this exact part: fall back to a plain one rather than leaving a gap.
-        foreach (string id in candidates.Append(part.part_num))
-        {
-            foreach (string fallback in PlainVersions(id))
-            {
-                if (LDrawParser.FindPartFile(libraryRoot, fallback) != null)
-                    return fallback;
-            }
-        }
-        return candidates[0];
-    }
-
-    // Unprinted stand-ins: "3023pr0007" -> "3023"; minifigure leg and torso assemblies -> the standard ones.
-    static IEnumerable<string> PlainVersions(string id)
-    {
-        string withoutPrint = System.Text.RegularExpressions.Regex.Replace(id, "pr\\d+[a-z]?$", "");
-        if (withoutPrint != id)
-            yield return withoutPrint;
-        if (id.StartsWith("970c"))
-            yield return "3815c01"; // hips and legs
-        if (id.StartsWith("973c"))
-            yield return "973";     // torso
+                return null;
+            string[] lines = LDrawParser.Files.ReadAllLines(path);
+            return lines.Length > 0 ? lines[0] : "";
+        });
     }
 
     // The OMR's license requires crediting each model's author.
@@ -389,7 +362,7 @@ public class SetFinderWindow : EditorWindow
     [Serializable] class InventoryResponse { public string next; public InventoryEntry[] results; }
     [Serializable] class InventoryEntry { public PartInfo part; public ColorInfo color; public int quantity; public bool is_spare; }
     [Serializable] class PartInfo { public string part_num; public string name; public PartIds external_ids; }
-    [Serializable] class PartIds { public string[] LDraw; }
+    [Serializable] class PartIds { public string[] LDraw; public string[] BrickLink; }
     [Serializable] class ColorInfo { public string name; public ColorIds external_ids; }
     [Serializable] class ColorIds { public LDrawColorIds LDraw; }
     [Serializable] class LDrawColorIds { public int[] ext_ids; }
