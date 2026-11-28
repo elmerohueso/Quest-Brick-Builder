@@ -108,6 +108,8 @@ public class Sandbox : MonoBehaviour
     {
         CancelUnlockPreview();
         SetCueBallGreen(false);
+        if (_leftCueBall != null)
+            Destroy(_leftCueBall.gameObject);
         _leftCueBall = null;
         _leftCueBallRenderer = null;
     }
@@ -952,18 +954,17 @@ public class Sandbox : MonoBehaviour
     Material _unlockPreviewMaterial;
     Transform _leftCueBall;
     MeshRenderer _leftCueBallRenderer;
-    MaterialPropertyBlock _cueBallBlock;
     bool _cueBallGreen;
 
     const float UnlockPreviewScale = 1.02f;
-    const float UnlockContactRadius = 0.03f;
+    const float CueBallDiameter = 0.012f; // 80% of 1.5 cm
+    const float UnlockContactRadius = CueBallDiameter * 0.5f;
     const int IgnoreRaycastLayer = 2;
     const int UnlockOverlapBufferSize = 64;
     readonly Collider[] _unlockOverlaps = new Collider[UnlockOverlapBufferSize];
     readonly HashSet<Brick> _unlockSeen = new HashSet<Brick>();
     static readonly int UnlockColorId = Shader.PropertyToID("_Color");
     static readonly int UnlockBaseColorId = Shader.PropertyToID("_BaseColor");
-    static readonly int UnlockRingColorId = Shader.PropertyToID("_RingColor");
     static readonly Color CueBallGreen = new Color(0.2f, 1f, 0.3f, 1f);
     const string UnlockPreviewResource = "UnlockPreview";
     const string UnlockPreviewShader = "Quest Brick Builder/Unlock Preview";
@@ -1171,12 +1172,12 @@ public class Sandbox : MonoBehaviour
         body = null;
         piece = -1;
         brick = null;
-        Transform ball = LeftCueBall();
+        Transform ball = CueBall();
         if (ball == null)
             return false;
 
         int count = Physics.OverlapSphereNonAlloc(ball.position, UnlockContactRadius, _unlockOverlaps,
-                                                 ~(1 << IgnoreRaycastLayer), QueryTriggerInteraction.Ignore);
+                                                 ~(1 << IgnoreRaycastLayer), QueryTriggerInteraction.Collide);
         float best = float.MaxValue;
         _unlockSeen.Clear();
         for (int i = 0; i < count; i++)
@@ -1184,8 +1185,9 @@ public class Sandbox : MonoBehaviour
             Collider collider = _unlockOverlaps[i];
             if (collider == null || IsIgnoredUnlockCollider(collider))
                 continue;
-
             Brick hitBrick = collider.GetComponentInParent<Brick>();
+            if (hitBrick == null || !hitBrick.isActiveAndEnabled || !_unlockSeen.Add(hitBrick))
+                continue;
             if (hitBrick == null || !hitBrick.isActiveAndEnabled || !_unlockSeen.Add(hitBrick))
                 continue;
 
@@ -1238,53 +1240,82 @@ public class Sandbox : MonoBehaviour
     // ray is disabled while interacting with bricks, and the RayInteractor itself may be inactive, so find
     // the cursor by its material and take the one nearest the left hand. Null when it isn't available
     // (controller not tracked, hand mode), in which case X behaves as before.
-    Transform LeftCueBall()
+    // Our own cue ball: the SDK cursor is not reliably present while interacting with bricks, and the
+    // nearest OculusCursorMaterial object can be a static leftover. A small sphere 2 cm in front of the
+    // left hand is always available and matches the visible pointer ball.
+    Transform CueBall()
     {
-        if (_leftCueBall != null && _leftCueBall.gameObject.activeInHierarchy)
-            return _leftCueBall;
-
-        _leftCueBall = null;
-        _leftCueBallRenderer = null;
-        _cueBallGreen = false;
-        Vector3 leftHand = WristInventory.HandPosition(0);
-        float best = float.MaxValue;
-
-        foreach (MeshRenderer renderer in FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
+        Transform anchor = CueBallAnchor(out Vector3 offset);
+        if (anchor == null)
         {
-            Material material = renderer.sharedMaterial;
-            if (material == null || material.name.IndexOf("OculusCursor", System.StringComparison.OrdinalIgnoreCase) < 0)
-                continue;
-            float distance = (renderer.transform.position - leftHand).sqrMagnitude;
-            if (distance < best)
-            {
-                best = distance;
-                _leftCueBall = renderer.transform;
-                _leftCueBallRenderer = renderer;
-            }
+            if (_leftCueBall != null)
+                _leftCueBall.gameObject.SetActive(false);
+            return null;
         }
-        if (_leftCueBall != null)
-            return _leftCueBall;
 
-        // Fallback for a rig whose cursor object is named but has a different material.
-        foreach (Transform candidate in FindObjectsByType<Transform>(FindObjectsSortMode.None))
+        if (_leftCueBall == null)
         {
-            if (candidate.name != "OculusCursor" && candidate.name != "ControllerPointerPose")
-                continue;
-            float distance = (candidate.position - leftHand).sqrMagnitude;
-            if (distance < best)
+            GameObject ball = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            ball.name = "Unlock Cue Ball";
+            ball.layer = IgnoreRaycastLayer;
+            Collider collider = ball.GetComponent<Collider>();
+            if (collider != null)
             {
-                best = distance;
-                _leftCueBall = candidate;
-                _leftCueBallRenderer = candidate.GetComponent<MeshRenderer>();
+                collider.enabled = false;
+                Destroy(collider);
             }
+            ball.transform.localScale = Vector3.one * CueBallDiameter;
+            _leftCueBall = ball.transform;
+            _leftCueBallRenderer = ball.GetComponent<MeshRenderer>();
+            _leftCueBallRenderer.sharedMaterial = MenuStyle.Material;
+            _leftCueBallRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            MenuStyle.Tint(_leftCueBallRenderer, Color.white);
         }
+        if (_leftCueBall.parent != anchor)
+            _leftCueBall.SetParent(anchor, false);
+        _leftCueBall.localPosition = offset;
+        _leftCueBall.localRotation = Quaternion.identity;
+        if (!_leftCueBall.gameObject.activeSelf)
+            _leftCueBall.gameObject.SetActive(true);
         return _leftCueBall;
+    }
+
+    // Pin to the grab location only. The pointer pose is sometimes active and sometimes not (the ray is
+    // suspended during brick interaction), and switching between the two made the ball jump while the
+    // thumbstick was moving. This offset lines the ball up with the visible pointer ball.
+    Transform CueBallAnchor(out Vector3 offset)
+    {
+        offset = Vector3.zero;
+        foreach (GrabInteractor grab in FindObjectsByType<GrabInteractor>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        {
+            ControllerRef controller = grab.GetComponentInParent<ControllerRef>();
+            if (controller == null || controller.Handedness != Handedness.Left || !controller.IsConnected)
+                continue;
+            Transform ball = FindChild(grab.transform, "ControllerGrabLocation");
+            if (ball != null && ball.gameObject.activeInHierarchy)
+            {
+                offset = new Vector3(0.009f, 0f, 0.0005f);
+                return ball;
+            }
+        }
+
+        Transform hand = WristInventory.HandTransform(0);
+        offset = new Vector3(0f, 0f, 0.04f);
+        return hand;
+    }
+
+    static Transform FindChild(Transform root, string name)
+    {
+        foreach (Transform child in root.GetComponentsInChildren<Transform>(true))
+            if (child.name == name)
+                return child;
+        return null;
     }
 
     // Green while a locked piece is in contact; white otherwise. Only the left cue ball is tinted.
     void UpdateCueBallColor()
     {
-        if (LeftCueBall() == null)
+        if (CueBall() == null)
         {
             SetCueBallGreen(false);
             return;
@@ -1299,15 +1330,7 @@ public class Sandbox : MonoBehaviour
         _cueBallGreen = green;
         if (_leftCueBallRenderer == null)
             return;
-        if (!green)
-        {
-            _leftCueBallRenderer.SetPropertyBlock(null);
-            return;
-        }
-        _cueBallBlock ??= new MaterialPropertyBlock();
-        _cueBallBlock.SetColor(UnlockColorId, CueBallGreen);
-        _cueBallBlock.SetColor(UnlockRingColorId, CueBallGreen);
-        _leftCueBallRenderer.SetPropertyBlock(_cueBallBlock);
+        MenuStyle.Tint(_leftCueBallRenderer, green ? CueBallGreen : Color.white);
     }
 
     // X locks the loose pieces of a model into it (so they can't be knocked or pulled off), or, when the
