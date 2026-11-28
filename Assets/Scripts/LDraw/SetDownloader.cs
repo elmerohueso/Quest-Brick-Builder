@@ -3,7 +3,6 @@ using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using LDrawImport;
@@ -70,7 +69,7 @@ public static class SetDownloader
     [Serializable] class InventoryResponse { public string next; public InventoryEntry[] results; }
     [Serializable] class InventoryEntry { public PartInfo part; public ColorInfo color; public int quantity; public bool is_spare; }
     [Serializable] class PartInfo { public string part_num; public string name; public PartIds external_ids; }
-    [Serializable] class PartIds { public string[] LDraw; }
+    [Serializable] class PartIds { public string[] LDraw; public string[] BrickLink; }
     [Serializable] class ColorInfo { public string name; public ColorIds external_ids; }
     [Serializable] class ColorIds { public LDrawColorIds LDraw; }
     [Serializable] class LDrawColorIds { public int[] ext_ids; }
@@ -258,6 +257,7 @@ public static class SetDownloader
         // 2. The parts list from Rebrickable (every page; minifigure parts in, spares out).
         progress("Getting the parts list from Rebrickable…", 0.05f);
         var totals = new Dictionary<(string, int), int>();
+        int unresolved = 0;
         string url = $"{RebrickableApi}sets/{info.set_num}/parts/?page_size=100&inc_part_details=1&inc_color_details=1&inc_minifig_parts=1";
         while (url != null && !stop)
         {
@@ -271,7 +271,13 @@ public static class SetDownloader
                 if (entry.is_spare)
                     continue;
                 // Rebrickable's part and color numbers differ from LDraw's; use their LDraw cross-references.
-                string partId = PickLDrawPart(entry.part);
+                PartMatch match = PickLDrawPart(entry.part);
+                if (match.Kind == PartMatchKind.Missing)
+                {
+                    unresolved++;
+                    continue;
+                }
+                string partId = match.Id;
                 int[] colors = entry.color?.external_ids?.LDraw?.ext_ids;
                 int colorCode = colors != null && colors.Length > 0 ? colors[0] : 16;
                 var key = (partId.ToLowerInvariant(), colorCode);
@@ -318,7 +324,7 @@ public static class SetDownloader
                               .Where(id => !have(id))
                               .ToList();
         var made = new List<(string id, LDrawMeshData data)>();
-        var missing = new List<string>();
+        var failedToParse = new List<string>();
         int parsed = 0;
         Task parse = Task.Run(() =>
         {
@@ -341,7 +347,7 @@ public static class SetDownloader
                 }
                 catch (Exception)
                 {
-                    missing.Add(id);
+                    failedToParse.Add(id);
                 }
                 Interlocked.Increment(ref parsed);
             }
@@ -390,55 +396,27 @@ public static class SetDownloader
 
         string summary = $"Added {info.name}: {inventory.Sum(i => i.quantity)} parts";
         summary += steps != null ? $", {steps.Count} building steps" : " (parts list only, no step-by-step instructions)";
-        if (missing.Count > 0)
-            summary += $". {missing.Count} part{(missing.Count == 1 ? " isn't" : "s aren't")} in the LDraw library and will be left out";
+        int missing = unresolved + failedToParse.Count;
+        if (missing > 0)
+            summary += $". {missing} part{(missing == 1 ? " isn't" : "s aren't")} in the LDraw library and will be left out";
         progress(summary, 1f);
         done(summary);
     }
 
     // Rebrickable may list several LDraw numbers for one part, including old ones LDraw has since renamed
-    // ("~Moved to ..."). Prefer a current part that's in the library, so each part is made once.
-    static string PickLDrawPart(PartInfo part)
+    // ("~Moved to ..."). The resolver prefers a current part or a plain/BrickLink stand-in, so each part is
+    // made once; a missing part is left out rather than built as an empty mesh.
+    static PartMatch PickLDrawPart(PartInfo part)
     {
-        string[] candidates = part.external_ids?.LDraw != null && part.external_ids.LDraw.Length > 0
-            ? part.external_ids.LDraw
-            : new[] { part.part_num };
-
-        foreach (string id in candidates)
+        var identity = new PartIdentity(part.part_num, part.name,
+            part.external_ids?.LDraw, part.external_ids?.BrickLink);
+        return PartResolver.Resolve(identity, id =>
         {
             string path = LDrawParser.FindPartFile(LibraryRoot, id);
             if (path == null)
-                continue;
+                return null;
             string[] lines = LDrawParser.Files.ReadAllLines(path);
-            if (lines.Length == 0 || !lines[0].StartsWith("0 ~Moved"))
-                return id;
-        }
-        foreach (string id in candidates)
-        {
-            if (LDrawParser.FindPartFile(LibraryRoot, id) != null)
-                return id;
-        }
-        // No LDraw version of this exact part: a plain one rather than a gap.
-        foreach (string id in candidates.Append(part.part_num))
-        {
-            foreach (string fallback in PlainVersions(id))
-            {
-                if (LDrawParser.FindPartFile(LibraryRoot, fallback) != null)
-                    return fallback;
-            }
-        }
-        return candidates[0];
-    }
-
-    // Unprinted stand-ins: "3023pr0007" -> "3023"; minifigure leg and torso assemblies -> the standard ones.
-    static IEnumerable<string> PlainVersions(string id)
-    {
-        string withoutPrint = Regex.Replace(id, "pr\\d+[a-z]?$", "");
-        if (withoutPrint != id)
-            yield return withoutPrint;
-        if (id.StartsWith("970c"))
-            yield return "3815c01"; // hips and legs
-        if (id.StartsWith("973c"))
-            yield return "973";     // torso
+            return lines.Length > 0 ? lines[0] : "";
+        });
     }
 }
