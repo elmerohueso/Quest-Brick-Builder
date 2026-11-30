@@ -68,6 +68,7 @@ public class PartsBin : MonoBehaviour
 
     int _page;
     float _cellSize;
+    bool _rebuildPending;
 
     readonly Dictionary<Brick, (Entry entry, Vector3 cellCenter)> _previews = new Dictionary<Brick, (Entry, Vector3)>();
     readonly List<Brick> _built = new List<Brick>();
@@ -123,8 +124,7 @@ public class PartsBin : MonoBehaviour
             return;
         entry.remaining--;
         _built.Add(brick);
-        if (_panel.IsOpen)
-            Rebuild();
+        RequestRebuild();
     }
 
     // ---------- Starting, showing, finishing ----------
@@ -310,6 +310,16 @@ public class PartsBin : MonoBehaviour
     }
 
     // ---------- Panel ----------
+
+    /// <summary>
+    /// Marks the panel for one rebuild after a batch of changes. A whole group trashed or restored at once
+    /// can otherwise rebuild the bin once per brick.
+    /// </summary>
+    void RequestRebuild()
+    {
+        if (_panel != null && _panel.IsOpen)
+            _rebuildPending = true;
+    }
 
     void Rebuild()
     {
@@ -592,6 +602,17 @@ public class PartsBin : MonoBehaviour
     // The "xN" label rides just above the stack in your hand, facing you.
     void LateUpdate()
     {
+        if (_rebuildPending)
+        {
+            _rebuildPending = false;
+            if (_panel != null && _panel.IsOpen)
+            {
+                ActionLog.Start("bin rebuild");
+                Rebuild();
+                ActionLog.End($"entries={_entries.Count}");
+            }
+        }
+
         Camera head = Camera.main;
         foreach (KeyValuePair<Brick, HeldStack> pair in _heldStacks)
         {
@@ -634,8 +655,7 @@ public class PartsBin : MonoBehaviour
             RemoveStack(brick);
         }
         entry.remaining = Mathf.Min(entry.total, entry.remaining + returned);
-        if (_panel.IsOpen)
-            Rebuild();
+        RequestRebuild();
     }
 
     void ClearPreviews()

@@ -420,6 +420,16 @@ public class Sandbox : MonoBehaviour
 
     void Update()
     {
+        // When a grab button goes down, so the grab timing can show how long the Select event took to arrive.
+        if (OVRInput.GetDown(OVRInput.RawButton.LIndexTrigger))
+            ActionLog.NoteGrabInput(0, "L trigger");
+        if (OVRInput.GetDown(OVRInput.RawButton.RIndexTrigger))
+            ActionLog.NoteGrabInput(1, "R trigger");
+        if (OVRInput.GetDown(OVRInput.RawButton.LHandTrigger))
+            ActionLog.NoteGrabInput(0, "L grip");
+        if (OVRInput.GetDown(OVRInput.RawButton.RHandTrigger))
+            ActionLog.NoteGrabInput(1, "R grip");
+
         // The Start Over confirmation times out.
         if (_startOverArmedUntil > 0f && Time.time >= _startOverArmedUntil)
         {

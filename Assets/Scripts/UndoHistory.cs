@@ -192,9 +192,14 @@ public static class UndoHistory
 
         if (step.trashedRoot != null && !step.trashedRoot.gameObject.activeSelf)
         {
+            ActionLog.Start("undo restore");
+            string info = ActionLog.Enabled ? $"{ActionLog.Describe(step.trashedRoot)}; trashed={step.trashed.Count}" : null;
             step.trashedRoot.gameObject.SetActive(true);
+            ActionLog.Lap("enable");
             foreach (Brick brick in step.trashed)
                 Restored?.Invoke(brick);
+            ActionLog.Lap("restored event");
+            ActionLog.End(info);
             changed = true;
         }
 
