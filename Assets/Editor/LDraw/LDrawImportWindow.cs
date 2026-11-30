@@ -31,7 +31,8 @@ public class LDrawImportWindow : EditorWindow
         "3020 3022 3023b 3024 3710 3031\n" +          // plates
         "3039 3040b 3062b\n" +                       // slopes, round
         "3068b 3069b\n" +                            // tiles
-        "3811";                                      // 32 x 32 baseplate
+        "3811\n" +                                   // 32 x 32 baseplate
+        "3818 3819 3820";                            // minifig arms and hands
 
     const string ColorTablePath = "Assets/Resources/" + LDrawColors.ResourceName + ".asset";
 
