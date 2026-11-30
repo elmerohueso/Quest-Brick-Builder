@@ -78,6 +78,10 @@ sysinfo.txt
 # Mono auto generated files
 mono_crash.*
 
+/backups/
+/questbrickbuilder-backup*/
+# Local tickets, specs and ADRs
+/.scratch/
 # Builds
 *.apk
 *.aab
