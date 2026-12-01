@@ -242,6 +242,7 @@ public class MenuPanel : MonoBehaviour
     public Vector2 Size { get; private set; }
 
     MeshFilter _background;
+    BoxCollider _surfaceCollider;
     TextMeshPro _title;
     MenuButton _closeButton;
     Transform _handle;
@@ -255,6 +256,7 @@ public class MenuPanel : MonoBehaviour
         MeshRenderer background = MenuStyle.CreateBox(go.transform, "Background", new Vector3(0f, 0f, 0.0025f),
                                                       new Vector3(size.x, size.y, 0.005f), MenuStyle.Panel);
         panel._background = background.GetComponent<MeshFilter>();
+        panel._surfaceCollider = MenuPanelSurface.AddTo(background.gameObject, size.x, size.y, 0.005f);
         panel._title = MenuStyle.CreateText(go.transform, title, Vector3.zero, new Vector2(size.x - 0.06f, TitleHeight * 0.7f));
         panel._closeButton = MenuButton.Create(go.transform, "Close", Vector3.zero, new Vector2(0.022f, 0.022f), MenuStyle.Close, "X");
         panel._closeButton.Clicked += panel.Close;
@@ -276,6 +278,8 @@ public class MenuPanel : MonoBehaviour
     {
         Size = size;
         _background.sharedMesh = MeshBuilder.Box(new Vector3(size.x, size.y, 0.005f));
+        if (_surfaceCollider != null)
+            _surfaceCollider.size = new Vector3(size.x, size.y, 0.005f);
         _title.rectTransform.sizeDelta = new Vector2(size.x - 0.06f, TitleHeight * 0.7f);
         _title.transform.localPosition = new Vector3(0f, size.y * 0.5f - TitleHeight * 0.5f - 0.003f, -0.001f);
         _closeButton.transform.localPosition = new Vector3(size.x * 0.5f - 0.018f, size.y * 0.5f - 0.018f, -MenuButton.Depth * 0.5f);

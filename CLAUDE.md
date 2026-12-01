@@ -26,7 +26,12 @@ The owner is new to Unity, so give click-by-click editor instructions when Unity
 - `Sandbox.cs`: sandbox mode. Y = parts menu (categories -> grid of real, grabbable preview bricks),
   B = color menu (`BrickColors.cs`, 30 LDraw colors), A = duplicate held brick/group.
   Spawns baseplate (part 3811) and `TrashCan`. Menus are built in code (`MenuUI.cs`: `MenuPanel`,
-  `MenuButton` = RayInteractable + ColliderSurface created at runtime). One-line texts keep a readable size (shrink to
+  `MenuButton` = RayInteractable + ColliderSurface created at runtime). Every `MenuPanel` background is also an
+  invisible trigger ray surface (`MenuRay.cs`): the ray stays visible over gaps/labels, hides over a brick in front,
+  and the panel itself is not selectable. Handles under panels are ray targets too: hold the trigger to drag the
+  panel/book with the ray; panels turn to face you during a ray drag (Set Builder model/tray handles opt out).
+  The instruction book controls have a dark backing bar, and its PDF pages
+  are non-selectable ray surfaces. One-line texts keep a readable size (shrink to
   80% of the box height at most) and end in "…"; a button's `MarqueeText` scrolls the rest while it's pointed at.
   Plain texts can scroll too (`MarqueeText.AddTo`: invisible RayInteractable). Bin labels are quantity first
   ("3x Brick 1 x 2") and scroll; the bin has Type and Color filter toggles (PlayerPrefs `BinFilterType`/`BinFilterColor`),

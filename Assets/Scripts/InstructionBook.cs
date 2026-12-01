@@ -742,6 +742,7 @@ public class InstructionBook : MonoBehaviour
         _controls = new GameObject("Controls").transform;
         _controls.SetParent(_root, false);
         float x = -0.285f;
+        float controlsLeft = x;
         AddButton("First", "|<", 0.03f, ref x, () => ShowPage(0));
         AddButton("Back", "<", 0.04f, ref x, () => Turn(-1));
         _pageLabel = MenuStyle.CreateText(_controls, "", new Vector3(x + 0.055f, 0f, -0.001f), new Vector2(0.1f, 0.012f));
@@ -754,10 +755,23 @@ public class InstructionBook : MonoBehaviour
         AddButton("Turn", "Rotate", 0.05f, ref x, () => { _quarterTurns = (_quarterTurns + 1) % 4; Layout(); });
         AddButton("Smaller", "-", 0.03f, ref x, () => { _pageHeight = Mathf.Max(0.12f, _pageHeight - 0.03f); Layout(); });
         AddButton("Bigger", "+", 0.03f, ref x, () => { _pageHeight = Mathf.Min(0.6f, _pageHeight + 0.03f); Layout(); });
-        AddButton("Close", "X", 0.03f, ref x, Close);
+        AddButton("Close", "X", 0.03f, ref x, Close, MenuStyle.Close);
+        CreateControlsBackground(controlsLeft, x - 0.004f);
 
         _handle = _sandbox.CreateHandle();
         Layout();
+    }
+
+    // A dark backing panel behind the floating control buttons, like the menu panels.
+    void CreateControlsBackground(float left, float right)
+    {
+        const float padding = 0.006f;
+        float width = right - left + padding * 2f;
+        float height = ControlsHeight + 0.02f;
+        MeshRenderer bar = MenuStyle.CreateBox(_controls, "Controls Background",
+            new Vector3((left + right) * 0.5f, 0f, 0.0025f),
+            new Vector3(width, height, 0.005f), MenuStyle.Panel);
+        MenuPanelSurface.AddTo(bar.gameObject, width, height, 0.005f);
     }
 
     MeshRenderer CreatePage(string name)
@@ -769,13 +783,16 @@ public class InstructionBook : MonoBehaviour
         renderer.material = new Material(_pageMaterial);
         if (renderer.material.HasProperty("_Smoothness"))
             renderer.material.SetFloat("_Smoothness", 0f); // matte paper, no shine
+        // Keeps the ray visible over the page without making the PDF clickable.
+        MenuPanelSurface.AddTo(page, 1f, 1f, 0.001f);
         return renderer;
     }
 
-    void AddButton(string name, string label, float width, ref float x, System.Action onClick)
+    void AddButton(string name, string label, float width, ref float x, System.Action onClick, Color? color = null)
     {
         MenuButton button = MenuButton.Create(_controls, name, new Vector3(x + width * 0.5f, 0f, 0f),
-                                              new Vector2(width, ControlsHeight * 0.9f), MenuStyle.Button, label);
+                                              new Vector2(width, ControlsHeight * 0.9f),
+                                              color ?? MenuStyle.Button, label);
         button.Clicked += onClick;
         x += width + 0.004f;
     }

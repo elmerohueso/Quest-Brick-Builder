@@ -133,6 +133,7 @@ public class Sandbox : MonoBehaviour
         }
 
         MenuStyle.Material = brickPrefab.GetComponent<MeshRenderer>().sharedMaterial;
+        MenuRay.Configure();
         BuildMainMenu();
         BuildPartsPanel();
         BuildColorPanel();
@@ -897,10 +898,11 @@ public class Sandbox : MonoBehaviour
         trash.transform.SetPositionAndRotation(position, rotation);
     }
 
-    public Transform CreateHandle()
+    public Transform CreateHandle(bool faceUser = true)
     {
         var size = new Vector3(0.09f, 0.012f, 0.012f);
         GameObject handle = CreateGrabbableProp("Menu Handle", MeshBuilder.Box(size), new Bounds(Vector3.zero, size), MenuStyle.Handle);
+        MenuHandleRayDrag.AddTo(handle, faceUser);
         return handle.transform;
     }
 
