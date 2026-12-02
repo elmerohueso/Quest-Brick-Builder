@@ -234,7 +234,8 @@ public class MenuRayPointer : MonoBehaviour
             return;
         }
 
-        bool overBrick = BrickBeforeSurface();
+        bool overPart = _interactor.Interactable.GetComponent<PartPreviewSlot>() != null;
+        bool overBrick = !overPart && BrickBeforeSurface();
         bool overPanel = _interactor.Interactable.GetComponent<MenuPanelSurface>() != null;
         bool suppress = overBrick || overPanel;
 

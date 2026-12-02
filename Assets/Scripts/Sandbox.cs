@@ -1,6 +1,8 @@
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using Oculus.Interaction;
+using Oculus.Interaction.HandGrab;
 using Oculus.Interaction.Input;
 using TMPro;
 using UnityEngine;
@@ -34,7 +36,6 @@ public class Sandbox : MonoBehaviour
     [Header("Menus")]
     [Tooltip("How far in front of you menus open, in meters.")]
     public float menuDistance = 0.45f;
-    [Min(1)] public int partColumns = 4;
 
     int _colorIndex;
     MenuPanel _mainMenu;
@@ -47,9 +48,10 @@ public class Sandbox : MonoBehaviour
     TextMeshPro _colorIndicatorLabel;
     TextMeshPro _colorPanelName;
 
-    // Menu previews and the grid cell (panel-local center) each one sits in.
-    readonly Dictionary<Brick, (BrickPartData part, Vector3 cellCenter)> _previews =
-        new Dictionary<Brick, (BrickPartData, Vector3)>();
+    // Menu previews and their focus/ray slots.
+    readonly List<PartPreviewSlot> _partSlots = new List<PartPreviewSlot>();
+    readonly Dictionary<Brick, PartPreviewSlot> _partBrickSlots = new Dictionary<Brick, PartPreviewSlot>();
+    PartPreviewSlot _focusedPart;
     float _cellSize;
 
     readonly Dictionary<string, BrickPartData> _partsById =
@@ -421,6 +423,8 @@ public class Sandbox : MonoBehaviour
 
     void Update()
     {
+        UpdatePartFocus();
+
         // When a grab button goes down, so the grab timing can show how long the Select event took to arrive.
         if (OVRInput.GetDown(OVRInput.RawButton.LIndexTrigger))
             ActionLog.NoteGrabInput(0, "L trigger");
@@ -573,7 +577,6 @@ public class Sandbox : MonoBehaviour
 
     const float MainWidth = 0.15f, ButtonHeight = 0.026f, ButtonGap = 0.006f, SectionGap = 0.012f;
     const int CategoriesPerPage = 8;
-    const int PartsPerPage = 16;
 
     List<string> _categories = new List<string>();
     int _categoryPage;
@@ -698,6 +701,7 @@ public class Sandbox : MonoBehaviour
         {
             foreach (MenuButton button in _categoryButtons.Values)
                 button.SetSelected(false);
+            _focusedPart = null;
         };
     }
 
@@ -714,43 +718,73 @@ public class Sandbox : MonoBehaviour
             return;
         _modelMenu.Close(); // it opens in the same spot
 
-        int pageCount = Mathf.CeilToInt(parts.Count / (float)PartsPerPage);
+        int columns = PartPickerSettings.Columns;
+        int rows = PartPickerSettings.Rows;
+        const float margin = 0.01f, toggleHeight = 0.044f, pagingHeight = 0.03f;
+        float availableWidth = PartPickerSettings.BaseWidth - margin * 3f;
+        float availableHeight = PartPickerSettings.BaseHeight - 0.04f - margin - toggleHeight - pagingHeight;
+        _cellSize = PartGridLayout.CellSize(availableWidth, availableHeight, columns, rows);
+
+        List<PartGridLayout.Page<BrickPartData>> pages = PartGridLayout.Paginate(parts,
+            PartGridLayout.Footprint, PartPickerSettings.PreviewScale, _cellSize, columns, rows);
+        int pageCount = Mathf.Max(1, pages.Count);
         _partsPage = Mathf.Clamp(page, 0, pageCount - 1);
-        List<BrickPartData> pageParts = parts.Skip(_partsPage * PartsPerPage).Take(PartsPerPage).ToList();
+        PartGridLayout.Page<BrickPartData> current = pages.Count > 0 ? pages[_partsPage] : null;
 
-        // One cell size per category, big enough for its largest part, so every page matches.
-        float largest = parts.Max(p => Mathf.Max(p.bodyBounds.size.x, p.bodyBounds.size.y, p.bodyBounds.size.z));
-        _cellSize = Mathf.Max(0.05f, largest + 0.02f);
-        const float labelHeight = 0.012f, margin = 0.01f, pagingHeight = 0.03f;
-
-        int columns = Mathf.Min(partColumns, parts.Count);
-        int rows = Mathf.CeilToInt(Mathf.Min(parts.Count, PartsPerPage) / (float)columns);
-        var size = new Vector2(columns * _cellSize + margin * 2f,
-                               0.04f + rows * (_cellSize + labelHeight) + margin + (pageCount > 1 ? pagingHeight : 0f));
-
+        var size = new Vector2(PartPickerSettings.BaseWidth, PartPickerSettings.BaseHeight);
+        ClearPartPreviews();
         _partsPanel.ClearContent();
-        _previews.Clear();
         _partsPanel.SetTitle(Plural(category));
         _partsPanel.SetSize(size);
 
-        for (int i = 0; i < pageParts.Count; i++)
-        {
-            int column = i % columns, row = i / columns;
-            var cellCenter = new Vector3(
-                -size.x * 0.5f + margin + _cellSize * (column + 0.5f),
-                _partsPanel.ContentTop - row * (_cellSize + labelHeight) - _cellSize * 0.5f,
-                0f);
+        float left = -size.x * 0.5f + margin;
+        float top = _partsPanel.ContentTop;
+        float toggleY = top - 0.033f;
+        float headingY = top - 0.008f;
+        float gridTop = top - toggleHeight;
 
-            SpawnPreview(pageParts[i], cellCenter);
-            MenuStyle.CreateText(_partsPanel.Content, pageParts[i].ShortName,
-                cellCenter + new Vector3(0f, -_cellSize * 0.5f - labelHeight * 0.4f, -0.001f),
-                new Vector2(_cellSize - 0.004f, labelHeight * 0.8f));
+        float tx = left;
+        float previewStart = tx;
+        AddPartToggle("80%", !PartPickerSettings.SmallerPreviews, 0.042f, ref tx, toggleY,
+                      () => { PartPickerSettings.SetPreviewScale(false); ShowPartsPage(_openCategory, _partsPage); });
+        AddPartToggle("60%", PartPickerSettings.SmallerPreviews, 0.042f, ref tx, toggleY,
+                      () => { PartPickerSettings.SetPreviewScale(true); ShowPartsPage(_openCategory, _partsPage); });
+        float previewEnd = tx;
+        tx += 0.008f;
+        float panelStart = tx;
+        AddPartToggle("Standard", !PartPickerSettings.LargePanel, 0.062f, ref tx, toggleY,
+                      () => { PartPickerSettings.SetPanelSize(false); ShowPartsPage(_openCategory, _partsPage); });
+        AddPartToggle("Large", PartPickerSettings.LargePanel, 0.062f, ref tx, toggleY,
+                      () => { PartPickerSettings.SetPanelSize(true); ShowPartsPage(_openCategory, _partsPage); });
+        float panelEnd = tx;
+        AddPartHeading("Preview Size", previewStart, previewEnd, headingY);
+        AddPartHeading("Panel Size", panelStart, panelEnd, headingY);
+
+        float gridWidth = columns * _cellSize;
+        if (current != null)
+        {
+            float pitchY = _cellSize + PartPickerSettings.LabelBandHeight;
+            foreach (PartGridLayout.Placement<BrickPartData> placement in current.placements)
+            {
+                BrickPartData part = placement.item;
+                float spanWidth = placement.columnSpan * _cellSize;
+                float spanHeight = placement.rowSpan * pitchY - PartPickerSettings.LabelBandHeight;
+                float centerX = left + placement.column * _cellSize + spanWidth * 0.5f;
+                float rowTop = gridTop - placement.row * pitchY;
+                float centerY = rowTop - spanHeight * 0.5f;
+                float previewZ = Mathf.Min(_cellSize * 0.5f, spanHeight * 0.5f);
+                SpawnPartPreview(part, new Vector3(centerX, centerY, 0f),
+                                 new Vector2(spanWidth, spanHeight), placement.scale, previewZ);
+                MenuStyle.CreatePartLabel(_partsPanel.Content, part.ShortName,
+                    new Vector3(centerX, rowTop - spanHeight - PartPickerSettings.LabelBandHeight * 0.5f, -0.001f),
+                    new Vector2(spanWidth - 0.004f, PartPickerSettings.LabelBandHeight - 0.002f));
+            }
         }
 
         if (pageCount > 1)
         {
-            MenuStyle.AddPagingRow(_partsPanel.Content, -size.y * 0.5f + margin + pagingHeight * 0.4f, size.x - margin * 2f,
-                         _partsPage, pageCount, p => ShowPartsPage(category, p));
+            MenuStyle.AddPagingRow(_partsPanel.Content, -size.y * 0.5f + margin + pagingHeight * 0.4f,
+                         gridWidth, _partsPage, pageCount, p => ShowPartsPage(category, p));
         }
 
         if (!_partsPanel.IsOpen)
@@ -763,28 +797,173 @@ public class Sandbox : MonoBehaviour
         }
     }
 
-    // A real brick sitting in a menu cell, tilted so you can see its studs. Grabbing it takes it out.
-    void SpawnPreview(BrickPartData part, Vector3 cellCenter)
+    void AddPartToggle(string label, bool selected, float width, ref float x, float y, System.Action onClick)
     {
-        Brick brick = SpawnBrick(part, _colorIndex, _partsPanel.Content);
-        brick.IsPreview = true;
-
-        Quaternion tilt = Quaternion.Euler(-25f, 0f, 0f);
-        Vector3 center = cellCenter + new Vector3(0f, 0f, -_cellSize * 0.5f);
-        brick.transform.localRotation = tilt;
-        brick.transform.localPosition = center - tilt * brick.BodyBounds.center;
-
-        _previews[brick] = (part, cellCenter);
+        MenuButton button = MenuButton.Create(_partsPanel.Content, label, new Vector3(x + width * 0.5f, y, 0f),
+                                              new Vector2(width, 0.02f), MenuStyle.Button, label);
+        button.SetSelected(selected);
+        button.Clicked += onClick;
+        x += width + 0.004f;
     }
 
-    // When a preview is taken, put a fresh one in its place so the menu is never empty.
+    void AddPartHeading(string text, float start, float end, float y)
+    {
+        TextMeshPro label = MenuStyle.CreateText(_partsPanel.Content, text,
+            new Vector3((start + end) * 0.5f, y, -0.001f), new Vector2(end - start, 0.01f));
+        label.color = MenuStyle.Muted;
+    }
+
+    PartPreviewSlot SpawnPartPreview(BrickPartData part, Vector3 localPosition, Vector2 slotSize,
+                                     float previewScale, float previewZ)
+    {
+        Brick brick = SpawnBrick(part, _colorIndex);
+        PartPreviewSlot slot = PartPreviewSlot.Create(_partsPanel.Content, part.partId, localPosition,
+            slotSize, previewZ, brick, previewScale);
+        slot.Data = part;
+        slot.Selected += OnPartSlotSelected;
+        _partSlots.Add(slot);
+        _partBrickSlots[brick] = slot;
+        return slot;
+    }
+
+    // When a preview is physically taken, put a fresh one in its place so the menu is never empty.
     void OnPreviewTaken(Brick brick, bool wholeGroupGrab)
     {
-        if (!_previews.TryGetValue(brick, out (BrickPartData part, Vector3 cellCenter) slot))
+        if (!_partBrickSlots.TryGetValue(brick, out PartPreviewSlot slot))
             return;
-        _previews.Remove(brick);
-        if (_partsPanel != null && _partsPanel.IsOpen)
-            SpawnPreview(slot.part, slot.cellCenter);
+        BrickPartData part = slot != null ? slot.Data as BrickPartData : null;
+        Vector3 position = slot != null ? slot.BaseLocalPosition : Vector3.zero;
+        Vector2 size = slot != null ? slot.SlotSize : Vector2.one * _cellSize;
+        float scale = slot != null ? slot.BaseScale : PartPickerSettings.PreviewScale;
+        _partBrickSlots.Remove(brick);
+        _partSlots.Remove(slot);
+        if (_focusedPart == slot)
+            _focusedPart = null;
+        if (slot != null)
+            Destroy(slot.gameObject);
+        if (part != null && _partsPanel != null && _partsPanel.IsOpen)
+        {
+            float previewZ = Mathf.Min(_cellSize * 0.5f, size.y * 0.5f);
+            SpawnPartPreview(part, position, size, scale, previewZ);
+        }
+    }
+
+    void OnPartSlotSelected(PartPreviewSlot slot, bool wholeGroupGrab, PointerEvent evt)
+    {
+        if (slot == null || !(slot.Data is BrickPartData part))
+            return;
+        Brick real = SpawnBrick(part, _colorIndex);
+        real.IsPreview = false;
+        real.MarkSpawnedFromMenu();
+        real.transform.SetPositionAndRotation(slot.Preview.transform.position, slot.Preview.transform.rotation);
+        real.transform.localScale = Vector3.one;
+        StartCoroutine(ZipPartToHand(real, evt));
+    }
+
+    void UpdatePartFocus()
+    {
+        if (_partsPanel == null || !_partsPanel.IsOpen)
+            return;
+
+        PartPreviewSlot focus = null;
+        foreach (PartPreviewSlot slot in _partSlots)
+        {
+            if (slot != null && slot.RayHover)
+            {
+                focus = slot;
+                break;
+            }
+        }
+
+        PartPreviewSlot handFocus = null;
+        if (focus == null)
+        {
+            float nearest = 0.085f;
+            for (int hand = 0; hand < 2; hand++)
+            {
+                Transform anchor = WristInventory.HandTransform(hand);
+                if (anchor == null)
+                    continue;
+                foreach (PartPreviewSlot slot in _partSlots)
+                {
+                    if (slot == null)
+                        continue;
+                    float distance = Vector3.Distance(anchor.position, slot.transform.position);
+                    if (distance >= nearest)
+                        continue;
+                    nearest = distance;
+                    handFocus = slot;
+                }
+            }
+        }
+
+        foreach (PartPreviewSlot slot in _partSlots)
+        {
+            if (slot != null)
+                slot.SetHandFocus(slot == handFocus);
+        }
+        if (focus == null)
+            focus = handFocus;
+
+        _focusedPart = focus;
+    }
+
+    void ClearPartPreviews()
+    {
+        _focusedPart = null;
+        foreach (PartPreviewSlot slot in _partSlots)
+        {
+            if (slot != null)
+                Destroy(slot.gameObject);
+        }
+        _partSlots.Clear();
+        _partBrickSlots.Clear();
+    }
+
+    IEnumerator ZipPartToHand(Brick brick, PointerEvent evt)
+    {
+        if (brick == null)
+            yield break;
+        RayInteractor ray = null;
+        if (UniqueIdentifier.TryGetInstanceFromIdentifier(Context.Global.GetInstance(), evt.Identifier, out RayInteractor foundRay))
+            ray = foundRay;
+        Vector3 handPoint = ray != null ? ray.Origin : evt.Pose.position;
+        int hand = WristInventory.ClosestHand(handPoint);
+        if (hand < 0)
+            hand = 0;
+        Vector3 start = brick.transform.position;
+        Vector3 target = WristInventory.HandPosition(hand);
+        float duration = 0.25f, t = 0f;
+        while (t < duration && brick != null)
+        {
+            t += Time.deltaTime;
+            float k = Mathf.Clamp01(t / duration);
+            float eased = k * k * (3f - 2f * k);
+            brick.transform.position = Vector3.Lerp(start, target, eased);
+            yield return null;
+        }
+        if (brick == null)
+            yield break;
+        brick.transform.position = target;
+
+        brick.BeginRemoteHold(hand);
+        StartCoroutine(ReleasePartRemoteWhenUp(brick, hand));
+    }
+
+    IEnumerator ReleasePartRemoteWhenUp(Brick brick, int hand)
+    {
+        yield return null; // let the selection frame finish
+        while (brick != null && brick.IsRemoteHeld && PartControllerButtonHeld(hand))
+            yield return null;
+        if (brick != null)
+            brick.EndRemoteHold();
+    }
+
+    static bool PartControllerButtonHeld(int hand)
+    {
+        if (hand == 0)
+            return OVRInput.Get(OVRInput.RawButton.LIndexTrigger) || OVRInput.Get(OVRInput.RawButton.LHandTrigger);
+        return OVRInput.Get(OVRInput.RawButton.RIndexTrigger) || OVRInput.Get(OVRInput.RawButton.RHandTrigger);
     }
 
     // ---------- Colors ----------
@@ -827,12 +1006,12 @@ public class Sandbox : MonoBehaviour
         _colorIndex = index;
         RefreshColorDisplays();
 
-        foreach (Brick preview in _previews.Keys)
+        foreach (PartPreviewSlot slot in _partSlots)
         {
-            if (preview == null)
+            if (slot == null || slot.Preview == null)
                 continue;
-            ApplyColor(preview, _colorIndex);
-            preview.Rebuild();
+            ApplyColor(slot.Preview, _colorIndex);
+            slot.Preview.Rebuild();
         }
     }
 
@@ -900,9 +1079,23 @@ public class Sandbox : MonoBehaviour
 
     public Transform CreateHandle(bool faceUser = true)
     {
-        var size = new Vector3(0.09f, 0.012f, 0.012f);
-        GameObject handle = CreateGrabbableProp("Menu Handle", MeshBuilder.Box(size), new Bounds(Vector3.zero, size), MenuStyle.Handle);
+        // Horizon Home-style control bar: a thin rounded pill below the panel with a central grip area.
+        const float width = 0.12f, height = 0.012f, depth = 0.0012f, radius = 0.006f;
+        var size = new Vector3(width, height, depth);
+        GameObject handle = CreateGrabbableProp("Menu Handle",
+            MeshBuilder.RoundedSlab(width, height, depth, radius),
+            new Bounds(Vector3.zero, size), MenuStyle.Handle);
         MenuHandleRayDrag.AddTo(handle, faceUser);
+
+        // A lighter grip strip and three short ridges in the centre. Decorative only.
+        MenuStyle.CreateRoundedSlab(handle.transform, "Grip", new Vector3(0f, 0f, -0.0009f),
+            new Vector2(0.04f, 0.005f), 0.0006f, 0.0025f, MenuStyle.Border);
+        for (int i = -1; i <= 1; i++)
+        {
+            MenuStyle.CreateRoundedSlab(handle.transform, "Grip Ridge",
+                new Vector3(i * 0.007f, 0f, -0.0014f), new Vector2(0.0015f, 0.005f), 0.0005f, 0.0008f,
+                MenuStyle.Muted);
+        }
         return handle.transform;
     }
 
@@ -1293,35 +1486,8 @@ public class Sandbox : MonoBehaviour
 
     // Pin to the grab location only. The pointer pose is sometimes active and sometimes not (the ray is
     // suspended during brick interaction), and switching between the two made the ball jump while the
-    // thumbstick was moving. This offset lines the ball up with the visible pointer ball.
-    Transform CueBallAnchor(out Vector3 offset)
-    {
-        offset = Vector3.zero;
-        foreach (GrabInteractor grab in FindObjectsByType<GrabInteractor>(FindObjectsInactive.Include, FindObjectsSortMode.None))
-        {
-            ControllerRef controller = grab.GetComponentInParent<ControllerRef>();
-            if (controller == null || controller.Handedness != Handedness.Left || !controller.IsConnected)
-                continue;
-            Transform ball = FindChild(grab.transform, "ControllerGrabLocation");
-            if (ball != null && ball.gameObject.activeInHierarchy)
-            {
-                offset = new Vector3(0.009f, 0f, 0.0005f);
-                return ball;
-            }
-        }
-
-        Transform hand = WristInventory.HandTransform(0);
-        offset = new Vector3(0f, 0f, 0.04f);
-        return hand;
-    }
-
-    static Transform FindChild(Transform root, string name)
-    {
-        foreach (Transform child in root.GetComponentsInChildren<Transform>(true))
-            if (child.name == name)
-                return child;
-        return null;
-    }
+    // thumbstick was moving. ControllerPointer lines the ball up with the visible pointer ball.
+    Transform CueBallAnchor(out Vector3 offset) => ControllerPointer.Anchor(0, out offset);
 
     // Green while a locked piece is in contact; white otherwise. Only the left cue ball is tinted.
     void UpdateCueBallColor()

@@ -1,5 +1,8 @@
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using Oculus.Interaction;
+using Oculus.Interaction.HandGrab;
 using TMPro;
 using UnityEngine;
 
@@ -11,11 +14,14 @@ using UnityEngine;
 /// </summary>
 public class PartsBin : MonoBehaviour
 {
-    const int Columns = 4, Rows = 4, PartsPerPage = Columns * Rows;
     const int CategoriesPerPage = 9;
     const float CategoryWidth = 0.085f, ButtonHeight = 0.022f, Gap = 0.005f;
-    const float LabelHeight = 0.012f, Margin = 0.01f, HeaderHeight = 0.026f, PagingHeight = 0.028f;
+    const float Margin = 0.01f, HeaderHeight = 0.026f, PagingHeight = 0.028f;
+    const float ToggleRowHeight = 0.044f;
+    const float HandFocusRadius = 0.085f;
     const string AllCategory = "All";
+    const string PreviewToggleKey = "PartPreviewScale";
+    const string PanelToggleKey = "PartPanelSize";
 
     static readonly string[] CategoryOrder = { "Brick", "Plate", "Tile", "Slope" };
 
@@ -70,8 +76,10 @@ public class PartsBin : MonoBehaviour
     float _cellSize;
     bool _rebuildPending;
 
-    readonly Dictionary<Brick, (Entry entry, Vector3 cellCenter)> _previews = new Dictionary<Brick, (Entry, Vector3)>();
+    readonly List<PartPreviewSlot> _slots = new List<PartPreviewSlot>();
+    readonly Dictionary<Brick, PartPreviewSlot> _brickSlots = new Dictionary<Brick, PartPreviewSlot>();
     readonly List<Brick> _built = new List<Brick>();
+    PartPreviewSlot _focused;
 
     // A grip grab from the bin takes the whole stack: the brick in hand stands for itself plus these extras.
     class HeldStack
@@ -81,6 +89,8 @@ public class PartsBin : MonoBehaviour
         public TextMeshPro label;
     }
     readonly Dictionary<Brick, HeldStack> _heldStacks = new Dictionary<Brick, HeldStack>();
+    readonly Dictionary<Brick, (Entry entry, int extra)> _pendingStacks =
+        new Dictionary<Brick, (Entry, int)>();
 
     /// <summary>True while a set is being built from its parts (even if the panel is hidden).</summary>
     public bool IsActive => _set != null;
@@ -107,6 +117,51 @@ public class PartsBin : MonoBehaviour
         Brick.Trashed -= OnTrashed;
         WristInventory.Stored -= OnStored;
         UndoHistory.Restored -= OnRestored;
+    }
+
+    void UpdateFocus()
+    {
+        PartPreviewSlot focus = null;
+        foreach (PartPreviewSlot slot in _slots)
+        {
+            if (slot != null && slot.RayHover)
+            {
+                focus = slot;
+                break;
+            }
+        }
+
+        PartPreviewSlot handFocus = null;
+        if (focus == null)
+        {
+            float nearest = HandFocusRadius;
+            for (int hand = 0; hand < 2; hand++)
+            {
+                Transform anchor = WristInventory.HandTransform(hand);
+                if (anchor == null)
+                    continue;
+                foreach (PartPreviewSlot slot in _slots)
+                {
+                    if (slot == null)
+                        continue;
+                    float distance = Vector3.Distance(anchor.position, slot.transform.position);
+                    if (distance >= nearest)
+                        continue;
+                    nearest = distance;
+                    handFocus = slot;
+                }
+            }
+        }
+
+        foreach (PartPreviewSlot slot in _slots)
+        {
+            if (slot != null)
+                slot.SetHandFocus(slot == handFocus);
+        }
+        if (focus == null)
+            focus = handFocus;
+
+        _focused = focus;
     }
 
     // Undo brought a trashed set part back: it leaves the bin again.
@@ -293,6 +348,7 @@ public class PartsBin : MonoBehaviour
             filter.groups.Clear();
         _built.Clear();
         _assemblyPieces.Clear();
+        _pendingStacks.Clear();
         _set = null;
     }
 
@@ -328,9 +384,9 @@ public class PartsBin : MonoBehaviour
         _panel.SetTitle(_set.title);
 
         // Used-up parts (and groups with nothing left) drop out, so what's left is easy to find.
-        List<Filter> columns = Filters.Where(f => f.on).ToList();
+        List<Filter> filterColumns = Filters.Where(f => f.on).ToList();
         var columnGroups = new List<List<string>>();
-        foreach (Filter filter in columns)
+        foreach (Filter filter in filterColumns)
         {
             List<string> groups = VisibleGroups(filter);
             if (!groups.Contains(filter.selected))
@@ -342,49 +398,75 @@ public class PartsBin : MonoBehaviour
             columnGroups.Add(groups);
         }
         // A column's choice can leave the other one's (picked earlier) with nothing: check again.
-        for (int c = 0; c < columns.Count; c++)
+        for (int c = 0; c < filterColumns.Count; c++)
         {
-            columnGroups[c] = VisibleGroups(columns[c]);
-            if (!columnGroups[c].Contains(columns[c].selected))
+            columnGroups[c] = VisibleGroups(filterColumns[c]);
+            if (!columnGroups[c].Contains(filterColumns[c].selected))
             {
-                columns[c].Reset();
+                filterColumns[c].Reset();
                 _page = 0;
             }
         }
         List<Entry> shown = _entries.Where(e => e.remaining > 0 && Filters.All(f => f.Passes(e))).ToList();
-        int pageCount = Mathf.Max(1, Mathf.CeilToInt(shown.Count / (float)PartsPerPage));
-        _page = Mathf.Clamp(_page, 0, pageCount - 1);
-        List<Entry> pageEntries = shown.Skip(_page * PartsPerPage).Take(PartsPerPage).ToList();
-
-        // Cells sized for the biggest part on this page.
-        float largest = pageEntries.Count > 0
-            ? pageEntries.Max(e => Mathf.Max(e.part.bodyBounds.size.x, e.part.bodyBounds.size.y, e.part.bodyBounds.size.z))
-            : 0.03f;
-        _cellSize = Mathf.Max(0.05f, largest + 0.015f);
-
-        int rows = Mathf.Max(1, Mathf.CeilToInt(Mathf.Min(shown.Count, PartsPerPage) / (float)Columns));
-        float gridWidth = Columns * _cellSize;
-        float gridHeight = HeaderHeight + rows * (_cellSize + LabelHeight) + PagingHeight;
-        // Left side: the filter toggles on top, then a column for each filter that's on.
-        float filtersWidth = columns.Count == 0 ? CategoryWidth : columns.Count * CategoryWidth + (columns.Count - 1) * Gap;
+        int columns = PartPickerSettings.Columns;
+        int rows = PartPickerSettings.Rows;
+        float filtersWidth = filterColumns.Count == 0 ? CategoryWidth : filterColumns.Count * CategoryWidth + (filterColumns.Count - 1) * Gap;
         int columnRows = columnGroups.Count == 0 ? 0
             : columnGroups.Max(g => Mathf.Min(g.Count, CategoriesPerPage) + (g.Count > CategoriesPerPage ? 1 : 0));
         float categoryHeight = (1 + columnRows) * (ButtonHeight + Gap);
-        var size = new Vector2(Margin * 3f + filtersWidth + gridWidth, 0.04f + Mathf.Max(gridHeight, categoryHeight) + Margin);
+
+        float availableWidth = PartPickerSettings.BaseWidth - Margin * 3f;
+        float availableHeight = PartPickerSettings.BaseHeight - 0.04f - Margin - ToggleRowHeight - HeaderHeight - PagingHeight;
+        _cellSize = PartGridLayout.CellSize(availableWidth, availableHeight, columns, rows);
+
+        List<PartGridLayout.Page<Entry>> pages = PartGridLayout.Paginate(shown,
+            e => PartGridLayout.Footprint(e.part), PartPickerSettings.PreviewScale,
+            _cellSize, columns, rows);
+        int pageCount = Mathf.Max(1, pages.Count);
+        _page = Mathf.Clamp(_page, 0, pageCount - 1);
+        PartGridLayout.Page<Entry> page = pages.Count > 0 ? pages[_page] : null;
+
+        float gridWidth = columns * _cellSize;
+        float gridHeight = HeaderHeight + rows * (_cellSize + PartPickerSettings.LabelBandHeight) + PagingHeight;
+        var size = new Vector2(PartPickerSettings.BaseWidth + filtersWidth,
+                               0.04f + ToggleRowHeight + Mathf.Max(gridHeight, categoryHeight) + Margin);
+        size.y = Mathf.Max(size.y, PartPickerSettings.BaseHeight);
         _panel.SetSize(size);
 
         float left = -size.x * 0.5f + Margin;
         float top = _panel.ContentTop;
-        BuildFilterToggles(left, filtersWidth, top - ButtonHeight * 0.5f);
-        for (int c = 0; c < columns.Count; c++)
+        float toggleY = top - 0.033f;
+        float headingY = top - 0.008f;
+        float headerTop = top - ToggleRowHeight;
+        float gridLeft = left + filtersWidth + Margin;
+
+        // Preview scale and panel size, saved between sessions.
+        float tx = gridLeft;
+        float previewStart = tx;
+        AddToggle("80%", !PartPickerSettings.SmallerPreviews, 0.042f, ref tx, toggleY,
+                  () => { PartPickerSettings.SetPreviewScale(false); Rebuild(); });
+        AddToggle("60%", PartPickerSettings.SmallerPreviews, 0.042f, ref tx, toggleY,
+                  () => { PartPickerSettings.SetPreviewScale(true); Rebuild(); });
+        float previewEnd = tx;
+        tx += 0.008f;
+        float panelStart = tx;
+        AddToggle("Standard", !PartPickerSettings.LargePanel, 0.062f, ref tx, toggleY,
+                  () => { PartPickerSettings.SetPanelSize(false); Rebuild(); });
+        AddToggle("Large", PartPickerSettings.LargePanel, 0.062f, ref tx, toggleY,
+                  () => { PartPickerSettings.SetPanelSize(true); Rebuild(); });
+        float panelEnd = tx;
+        AddHeading("Preview Size", previewStart, previewEnd, headingY);
+        AddHeading("Panel Size", panelStart, panelEnd, headingY);
+
+        BuildFilterToggles(left, filtersWidth, headerTop - ButtonHeight * 0.5f);
+        for (int c = 0; c < filterColumns.Count; c++)
         {
-            BuildFilterColumn(columns[c], columnGroups[c], left + c * (CategoryWidth + Gap) + CategoryWidth * 0.5f,
-                              top - ButtonHeight - Gap);
+            BuildFilterColumn(filterColumns[c], columnGroups[c], left + c * (CategoryWidth + Gap) + CategoryWidth * 0.5f,
+                              headerTop - ButtonHeight - Gap);
         }
 
         // Header: how many parts are left, and Finish Model.
-        float gridLeft = left + filtersWidth + Margin;
-        float headerY = top - HeaderHeight * 0.5f;
+        float headerY = headerTop - HeaderHeight * 0.5f;
         int remaining = _entries.Sum(e => e.remaining), total = _entries.Sum(e => e.total);
         float textWidth = gridWidth - 0.165f; // the space left of the two header buttons
         MenuStyle.CreateText(_panel.Content, $"{remaining} of {total} parts left",
@@ -397,31 +479,44 @@ public class PartsBin : MonoBehaviour
                                             new Vector2(0.075f, 0.02f), MenuStyle.Button, "Instructions");
         book.Clicked += () => _sandbox.OpenBook(_set);
 
-        if (shown.Count == 0)
+        float gridTop = headerTop - HeaderHeight;
+        if (shown.Count == 0 || page == null)
         {
             MenuStyle.CreateText(_panel.Content, "Every part has been used!",
-                new Vector3(gridLeft + gridWidth * 0.5f, top - HeaderHeight - _cellSize * 0.5f, -0.001f),
+                new Vector3(gridLeft + gridWidth * 0.5f, gridTop - _cellSize * 0.5f, -0.001f),
                 new Vector2(gridWidth - 0.02f, 0.016f));
         }
-
-        // The parts.
-        for (int i = 0; i < pageEntries.Count; i++)
+        else
         {
-            int column = i % Columns, row = i / Columns;
-            var cellCenter = new Vector3(
-                gridLeft + _cellSize * (column + 0.5f),
-                top - HeaderHeight - row * (_cellSize + LabelHeight) - _cellSize * 0.5f,
-                0f);
-            Entry entry = pageEntries[i];
-            if (entry.remaining > 0)
-                SpawnPreview(entry, cellCenter);
+            float pitchY = _cellSize + PartPickerSettings.LabelBandHeight;
+            foreach (PartGridLayout.Placement<Entry> placement in page.placements)
+            {
+                Entry entry = placement.item;
+                float spanWidth = placement.columnSpan * _cellSize;
+                float spanHeight = placement.rowSpan * pitchY - PartPickerSettings.LabelBandHeight;
+                float centerX = gridLeft + placement.column * _cellSize + spanWidth * 0.5f;
+                float rowTop = gridTop - placement.row * pitchY;
+                float centerY = rowTop - spanHeight * 0.5f;
+                var cellCenter = new Vector3(centerX, centerY, 0f);
 
-            // Quantity first, so it still shows when a long name is cut off.
-            string count = entry.remaining > 0 ? $"<color=#9CF>{entry.remaining}x</color>" : "<color=#777>0x</color>";
-            TextMeshPro label = MenuStyle.CreateText(_panel.Content, $"{count} {entry.part.ShortName}",
-                cellCenter + new Vector3(0f, -_cellSize * 0.5f - LabelHeight * 0.4f, -0.001f),
-                new Vector2(_cellSize - 0.004f, LabelHeight * 0.8f));
-            MarqueeText.AddTo(label); // long names scroll while pointed at
+                Brick brick = _sandbox.SpawnBrickWithColorCode(entry.part, entry.colorCode);
+                float previewZ = Mathf.Min(_cellSize * 0.5f, spanHeight * 0.5f);
+                PartPreviewSlot slot = PartPreviewSlot.Create(_panel.Content, entry.part.partId, cellCenter,
+                    new Vector2(spanWidth, spanHeight), previewZ, brick, placement.scale);
+                slot.Data = entry;
+                slot.Selected += OnSlotSelected;
+                _slots.Add(slot);
+                _brickSlots[brick] = slot;
+
+                // Quantity first, so it still shows when a long name is cut off.
+                string count = entry.remaining > 0
+                    ? $"<color=#50D2FF>{entry.remaining}x</color>"
+                    : "<color=#777>0x</color>";
+                var labelCenter = new Vector3(centerX,
+                    rowTop - spanHeight - PartPickerSettings.LabelBandHeight * 0.5f, -0.001f);
+                MenuStyle.CreatePartLabel(_panel.Content, $"{count} {entry.part.ShortName}",
+                    labelCenter, new Vector2(spanWidth - 0.004f, PartPickerSettings.LabelBandHeight - 0.002f));
+            }
         }
 
         if (pageCount > 1)
@@ -433,6 +528,22 @@ public class PartsBin : MonoBehaviour
             MenuStyle.AddPagingRow(holder, -size.y * 0.5f + Margin + PagingHeight * 0.35f, gridWidth,
                                    _page, pageCount, p => { _page = p; Rebuild(); });
         }
+    }
+
+    void AddToggle(string label, bool selected, float width, ref float x, float y, System.Action onClick)
+    {
+        MenuButton button = MenuButton.Create(_panel.Content, label, new Vector3(x + width * 0.5f, y, 0f),
+                                              new Vector2(width, 0.02f), MenuStyle.Button, label);
+        button.SetSelected(selected);
+        button.Clicked += onClick;
+        x += width + 0.004f;
+    }
+
+    void AddHeading(string text, float start, float end, float y)
+    {
+        TextMeshPro label = MenuStyle.CreateText(_panel.Content, text,
+            new Vector3((start + end) * 0.5f, y, -0.001f), new Vector2(end - start, 0.01f));
+        label.color = MenuStyle.Muted;
     }
 
     // "All" plus every group of this filter that still has parts left among those the other filters let through.
@@ -456,9 +567,9 @@ public class PartsBin : MonoBehaviour
         for (int i = 0; i < filters.Length; i++)
         {
             Filter filter = filters[i];
-            MenuButton toggle = MenuButton.Create(_panel.Content, filter.name,
+            MenuTextButton toggle = MenuTextButton.Create(_panel.Content, filter.name,
                 new Vector3(left + i * (buttonWidth + Gap) + buttonWidth * 0.5f, y, 0f),
-                new Vector2(buttonWidth, ButtonHeight), MenuStyle.Button, filter.name);
+                new Vector2(buttonWidth, ButtonHeight));
             toggle.SetSelected(filter.on);
             toggle.Clicked += () =>
             {
@@ -523,32 +634,26 @@ public class PartsBin : MonoBehaviour
 
     // ---------- Previews ----------
 
-    // A real brick sitting in a bin cell, tilted to show its studs. Grabbing it takes it out of the bin.
-    void SpawnPreview(Entry entry, Vector3 cellCenter)
-    {
-        Brick brick = _sandbox.SpawnBrickWithColorCode(entry.part, entry.colorCode);
-        brick.IsPreview = true;
-        brick.transform.SetParent(_panel.Content, worldPositionStays: false);
-
-        Quaternion tilt = Quaternion.Euler(-25f, 0f, 0f);
-        brick.transform.localRotation = tilt;
-        brick.transform.localPosition = cellCenter + new Vector3(0f, 0f, -_cellSize * 0.5f) - tilt * brick.BodyBounds.center;
-        _previews[brick] = (entry, cellCenter);
-    }
-
     void OnPreviewTaken(Brick brick, bool wholeGroupGrab)
     {
-        if (!_previews.TryGetValue(brick, out (Entry entry, Vector3 cellCenter) slot))
+        if (!_brickSlots.TryGetValue(brick, out PartPreviewSlot slot))
             return;
-        _previews.Remove(brick);
-        slot.entry.remaining--;
+        Entry entry = slot != null ? slot.Data as Entry : null;
+        _brickSlots.Remove(brick);
+        _slots.Remove(slot);
+        if (slot != null)
+            Destroy(slot.gameObject);
+
+        if (entry == null)
+            return;
+        entry.remaining--;
         _built.Add(brick);
 
         // Grip: take every copy that's left. The extras follow the brick until it's let go.
-        if (wholeGroupGrab && slot.entry.remaining > 0)
+        if (wholeGroupGrab && entry.remaining > 0)
         {
-            var stack = new HeldStack { entry = slot.entry, extra = slot.entry.remaining };
-            slot.entry.remaining = 0;
+            var stack = new HeldStack { entry = entry, extra = entry.remaining };
+            entry.remaining = 0;
             stack.label = MenuStyle.CreateText(null, $"x{stack.extra + 1}", Vector3.zero, new Vector2(0.03f, 0.012f));
             stack.label.color = new Color(0.6f, 0.85f, 1f);
             _heldStacks[brick] = stack;
@@ -556,6 +661,104 @@ public class PartsBin : MonoBehaviour
 
         if (_panel.IsOpen)
             Rebuild(); // updates the counts, and refills the cell if any are left
+    }
+
+    void OnSlotSelected(PartPreviewSlot slot, bool wholeGroupGrab, PointerEvent evt)
+    {
+        if (!(slot != null && slot.Data is Entry entry) || entry.remaining <= 0)
+            return;
+
+        int count = wholeGroupGrab ? entry.remaining : 1;
+        entry.remaining -= count;
+
+        Brick real = _sandbox.SpawnBrickWithColorCode(entry.part, entry.colorCode);
+        real.IsPreview = false;
+        real.MarkSpawnedFromMenu();
+        real.transform.SetPositionAndRotation(slot.Preview.transform.position, slot.Preview.transform.rotation);
+        real.transform.localScale = Vector3.one;
+        _built.Add(real);
+
+        if (count > 1)
+            _pendingStacks[real] = (entry, count - 1);
+
+        StartCoroutine(ZipToHand(real, evt));
+        Rebuild();
+    }
+
+    IEnumerator ZipToHand(Brick brick, PointerEvent evt)
+    {
+        if (brick == null)
+            yield break;
+
+        RayInteractor ray = null;
+        if (UniqueIdentifier.TryGetInstanceFromIdentifier(Context.Global.GetInstance(), evt.Identifier, out RayInteractor foundRay))
+            ray = foundRay;
+        Vector3 handPoint = ray != null ? ray.Origin : evt.Pose.position;
+        int hand = WristInventory.ClosestHand(handPoint);
+        if (hand < 0)
+            hand = 0;
+        Vector3 start = brick.transform.position;
+        Vector3 target = WristInventory.HandPosition(hand);
+        float duration = 0.25f, t = 0f;
+        while (t < duration && brick != null)
+        {
+            t += Time.deltaTime;
+            float k = Mathf.Clamp01(t / duration);
+            float eased = k * k * (3f - 2f * k);
+            brick.transform.position = Vector3.Lerp(start, target, eased);
+            yield return null;
+        }
+        if (brick == null)
+            yield break;
+        brick.transform.position = target;
+        brick.BeginRemoteHold(hand);
+        StartCoroutine(ReleaseRemoteWhenUp(brick, hand));
+        StartCoroutine(CreateStackWhenHeld(brick));
+    }
+
+    IEnumerator ReleaseRemoteWhenUp(Brick brick, int hand)
+    {
+        yield return null; // let the selection frame finish
+        while (brick != null && brick.IsRemoteHeld && ControllerButtonHeld(hand))
+            yield return null;
+        if (brick != null)
+            brick.EndRemoteHold();
+    }
+
+    static bool ControllerButtonHeld(int hand)
+    {
+        if (hand == 0)
+            return OVRInput.Get(OVRInput.RawButton.LIndexTrigger) || OVRInput.Get(OVRInput.RawButton.LHandTrigger);
+        return OVRInput.Get(OVRInput.RawButton.RIndexTrigger) || OVRInput.Get(OVRInput.RawButton.RHandTrigger);
+    }
+
+    IEnumerator CreateStackWhenHeld(Brick brick)
+    {
+        for (int i = 0; i < 30; i++)
+        {
+            if (brick == null || !_pendingStacks.ContainsKey(brick))
+                yield break;
+            if (Brick.Held.Contains(brick))
+            {
+                (Entry entry, int extra) = _pendingStacks[brick];
+                _pendingStacks.Remove(brick);
+                var stack = new HeldStack { entry = entry, extra = extra };
+                stack.label = MenuStyle.CreateText(null, $"x{extra + 1}", Vector3.zero, new Vector2(0.03f, 0.012f));
+                stack.label.color = new Color(0.6f, 0.85f, 1f);
+                _heldStacks[brick] = stack;
+                yield break;
+            }
+            yield return null;
+        }
+
+        // It never became held: put the extras back in the bin.
+        if (brick != null && _pendingStacks.TryGetValue(brick, out (Entry entry, int extra) pending))
+        {
+            _pendingStacks.Remove(brick);
+            pending.entry.remaining += pending.extra;
+            if (_panel.IsOpen)
+                Rebuild();
+        }
     }
 
     // A whole stack let go at a wrist: the extras join it there as one "xN" slot.
@@ -576,6 +779,9 @@ public class PartsBin : MonoBehaviour
 
     void Update()
     {
+        if (_panel != null && _panel.IsOpen)
+            UpdateFocus();
+
         if (_heldStacks.Count == 0)
             return;
 
@@ -660,12 +866,14 @@ public class PartsBin : MonoBehaviour
 
     void ClearPreviews()
     {
-        foreach (Brick preview in _previews.Keys)
+        _focused = null;
+        foreach (PartPreviewSlot slot in _slots)
         {
-            if (preview != null)
-                Destroy(preview.gameObject);
+            if (slot != null)
+                Destroy(slot.gameObject);
         }
-        _previews.Clear();
+        _slots.Clear();
+        _brickSlots.Clear();
     }
 
     static int CategoryRank(string category)

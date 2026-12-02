@@ -180,6 +180,12 @@ The owner is new to Unity, so give click-by-click editor instructions when Unity
   Save Everything during a bin build writes `0 !QUESTBRICK SET <set> BOOK <booklet> <page>` and `0 !QUESTBRICK FROMSET`
   before bin parts (`WRIST ... FROMSET` for wrist stacks); loading it calls `PartsBin.Resume` (bin minus those parts)
   and `InstructionBook.ResumeAt`. The book also remembers each set's booklet/page in PlayerPrefs (`BookPlace:<set>`).
+- Parts picker (2026-12): `PartPickerSettings` stores **Preview 80/60%** and **Panel Standard/Large**
+  (0.55×0.65 or 0.68×0.82 m plus the Type/Color filter columns). `PartGridLayout` packs parts into
+  fixed grids (5×4/7×5/6×5/8×6) with multi-cell spans; order is preserved and gaps are left. `PartPreviewSlot`
+  gives ray/near-hand focus (100%, lifts 5 cm, dims neighbours, focus bubble) and ray take (trigger one,
+  grip stack) sends a real brick to the hand. Labels are two wrapped lines; `MenuStyle` now draws 1–2 mm
+  rounded slabs/buttons, and panel handles are Horizon Home-style pills. Ticket 02 owns Recent/Needed next.
 - Removing sets: "Remove a Set" under both set lists (click twice). Built-in sets can't leave the APK, so
   `SetData.Remove` hides them (PlayerPrefs `RemovedSets`; `LoadAll` skips them; Settings brings them back);
   `InstructionBook.DeleteInstructions` deletes the PDFs, page cache and saved page. Saved models stay.

@@ -768,10 +768,10 @@ public class InstructionBook : MonoBehaviour
         const float padding = 0.006f;
         float width = right - left + padding * 2f;
         float height = ControlsHeight + 0.02f;
-        MeshRenderer bar = MenuStyle.CreateBox(_controls, "Controls Background",
+        MeshRenderer bar = MenuStyle.CreateRoundedSlab(_controls, "Controls Background",
             new Vector3((left + right) * 0.5f, 0f, 0.0025f),
-            new Vector3(width, height, 0.005f), MenuStyle.Panel);
-        MenuPanelSurface.AddTo(bar.gameObject, width, height, 0.005f);
+            new Vector2(width, height), 0.0015f, 0.004f, MenuStyle.Panel);
+        MenuPanelSurface.AddTo(bar.gameObject, width, height, 0.004f);
     }
 
     MeshRenderer CreatePage(string name)

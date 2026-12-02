@@ -23,7 +23,6 @@ public class Brick : MonoBehaviour
     const int StudSegments = 16;
 
     static readonly List<Brick> AllBricks = new List<Brick>();
-    static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
     static readonly Collider[] OverlapResults = new Collider[32];
 
     [Tooltip("An imported LDraw part. When set, its shape and studs are used instead of the simple size below.")]
@@ -62,6 +61,55 @@ public class Brick : MonoBehaviour
     /// which turns it into a normal brick.
     /// </summary>
     public bool IsPreview { get; set; }
+    bool _spawnedFromMenu;
+    int _remoteHoldHand = -1;
+    Quaternion _remoteHoldTurn = Quaternion.identity;
+
+    /// <summary>A ray-taken brick that is following a hand until its trigger/grip comes up.</summary>
+    public bool IsRemoteHeld => _remoteHoldHand >= 0;
+
+    /// <summary>
+    /// The next grab of this brick should be undone as a menu take (not as a move), e.g. a brick
+    /// spawned by a ray take from a parts picker.
+    /// </summary>
+    public void MarkSpawnedFromMenu() => _spawnedFromMenu = true;
+
+    /// <summary>
+    /// Starts carrying this brick without an ISDK grab: it follows the given hand, shows the normal
+    /// snap ghost, and on <see cref="EndRemoteHold"/> uses the same release path as a physical grab.
+    /// </summary>
+    public void BeginRemoteHold(int hand)
+    {
+        if (_remoteHoldHand >= 0)
+            return;
+        _remoteHoldHand = Mathf.Clamp(hand, 0, 1);
+        _remoteHoldTurn = Quaternion.identity; // orientation is kept relative to the controller
+        HeldHand = _remoteHoldHand;
+        if (!Held.Contains(this))
+            Held.Add(this);
+        HideGhosts();
+        _undoStep = UndoHistory.RecordSpawn(new[] { this });
+        _spawnedFromMenu = false;
+        FollowRemoteHand();
+        Grabbed?.Invoke(this);
+    }
+
+    public void EndRemoteHold()
+    {
+        if (_remoteHoldHand < 0)
+            return;
+        _remoteHoldHand = -1;
+        ReleaseHeld();
+    }
+
+    void FollowRemoteHand()
+    {
+        // Exactly like the unlock cue ball, mirrored per hand, with the piece 1 cm in front of it.
+        if (!ControllerPointer.TryForward(_remoteHoldHand, 0.01f, out Vector3 center, out Quaternion handRotation))
+            return;
+        Quaternion rotation = handRotation * _remoteHoldTurn;
+        transform.SetPositionAndRotation(center - rotation * _body.center, rotation);
+    }
 
     /// <summary>Raised when a menu preview is grabbed and becomes a real brick, so the menu can replace it.</summary>
     /// The bool is true for a grip (whole-group) grab, false for a trigger (single) grab.
@@ -271,6 +319,7 @@ public class Brick : MonoBehaviour
         AllBricks.Remove(this);
         StopFlash();
         BrickMerger.Unregister(this);
+        _remoteHoldHand = -1;
         Held.Remove(this);
         HideGhosts();
         PutDownStack();
@@ -293,6 +342,8 @@ public class Brick : MonoBehaviour
     // Posing runs after the grab system has moved the grabbed part this frame, and overrides it.
     void LateUpdate()
     {
+        if (_remoteHoldHand >= 0)
+            FollowRemoteHand();
         ApplyPin();
         _articulation?.Apply();
         if (_articulationTail != null)
@@ -330,12 +381,14 @@ public class Brick : MonoBehaviour
             // A locked brick can't be pulled off on its own: any grab takes its whole model. A locked group (a
             // locked body) is different: trigger takes that group alone, off whatever it's attached to.
             bool wholeGroupGrab = BrickGrabInput.IsWholeGroupGrab(evt) || (IsSectionLocked && !IsPreview && !IsLockedBody);
-            bool fromMenu = IsPreview;
+            bool fromMenu = IsPreview || _spawnedFromMenu;
             if (IsPreview)
             {
-                // Taken out of a menu: it's a real brick from now on.
+                // Taken out of a menu: it's a real brick from now on. Preview holders may be
+                // scaled to the 80/60 picker size, so restore the real scale after unparenting.
                 IsPreview = false;
                 transform.SetParent(null, worldPositionStays: true);
+                transform.localScale = Vector3.one;
                 PreviewTaken?.Invoke(this, wholeGroupGrab);
             }
             ActionLog.Lap("preview");
@@ -385,6 +438,7 @@ public class Brick : MonoBehaviour
 
             // Remember where everything was, for Undo.
             _undoStep = null;
+            _spawnedFromMenu = false;
             if (fromMenu)
             {
                 _undoStep = UndoHistory.RecordSpawn(new[] { this }); // undo puts it back in the menu
@@ -430,6 +484,17 @@ public class Brick : MonoBehaviour
         else if ((evt.Type == PointerEventType.Unselect || evt.Type == PointerEventType.Cancel)
                  && _grabbable.SelectingPointsCount == 0)
         {
+            ReleaseHeld();
+        }
+
+    }
+
+    /// <summary>
+    /// The shared let-go path: snap, set down, store on a wrist, trash, or put a held pose back.
+    /// Used by the normal ISDK release and by a ray-held brick when its button comes up.
+    /// </summary>
+    void ReleaseHeld()
+    {
             // Only snap once every hand has let go.
             Held.Remove(this);
             HideGhosts();
@@ -529,8 +594,7 @@ public class Brick : MonoBehaviour
                 foreach (Brick assembly in assemblies)
                     AssemblyPlaced.Invoke(assembly);
             }
-        }
-    }
+            }
 
     // ---------- Grab timing (tickets 22 and 24) ----------
 
@@ -946,6 +1010,17 @@ public class Brick : MonoBehaviour
     /// </summary>
     public bool TurnInHand(Quaternion turn)
     {
+        if (_remoteHoldHand >= 0 && _pinnedTo == null && _articulation == null)
+        {
+            if (ControllerPointer.TryForward(_remoteHoldHand, 0.01f, out _, out Quaternion handRotation))
+            {
+                // Keep the turn relative to the controller so it travels with the hand afterwards.
+                _remoteHoldTurn = Quaternion.Inverse(handRotation) * turn * handRotation * _remoteHoldTurn;
+                FollowRemoteHand();
+                return true;
+            }
+            return false;
+        }
         if (_grabbable == null || _grabbable.SelectingPointsCount == 0 || _pinnedTo != null || _articulation != null)
             return false;
         var follower = GetComponent<GrabFreeTransformer>(); // the grab's default, added by the Grabbable at Start
@@ -1818,7 +1893,7 @@ public class Brick : MonoBehaviour
     // combined shape) where it would snap if released now.
     void UpdateGhost()
     {
-        bool held = _grabbable != null && _grabbable.SelectingPointsCount > 0;
+        bool held = _remoteHoldHand >= 0 || (_grabbable != null && _grabbable.SelectingPointsCount > 0);
         if (!held)
         {
             _searchedVersion = -1;
