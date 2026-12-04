@@ -67,5 +67,34 @@ namespace LDrawImport.Tests
 
             Assert.IsFalse(UndoHistory.CanUndo);
         }
+
+        [Test]
+        public void UndoingFinishLeavesEveryBrickOnItsOwn()
+        {
+            Brick one = NewBrick("one");
+            Brick two = NewBrick("two");
+            Brick.BondTogether(new[] { one, two });
+            UndoHistory.RecordUnbond(new[] { one, two }, "finishing the model");
+
+            Assert.AreEqual("finishing the model", UndoHistory.Undo());
+            Assert.IsNull(one.CurrentBond);
+            Assert.IsNull(two.CurrentBond);
+        }
+
+        [Test]
+        public void UndoingSeparateRestoresTheBond()
+        {
+            Brick one = NewBrick("one");
+            Brick two = NewBrick("two");
+            Brick.BondTogether(new[] { one, two });
+            Brick.Bond bond = one.CurrentBond;
+            UndoHistory.RecordMove(new[] { one, two }, "separating the model");
+            one.LeaveBond();
+            two.LeaveBond();
+
+            Assert.AreEqual("separating the model", UndoHistory.Undo());
+            Assert.AreSame(bond, one.CurrentBond);
+            Assert.AreSame(bond, two.CurrentBond);
+        }
     }
 }

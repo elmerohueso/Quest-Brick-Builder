@@ -6,7 +6,8 @@ using Object = UnityEngine.Object;
 /// <summary>
 /// Undo for building: each grab records where the moved bricks were (and which model they were bonded
 /// into). Undo puts them back. Bricks taken out of a menu are removed again, and trashed bricks come
-/// back (they're hidden, not deleted, until they fall out of the history).
+/// back (they're hidden, not deleted, until they fall out of the history). Each step carries a short
+/// description of what it changed, for the "Undone: ..." message.
 /// </summary>
 public static class UndoHistory
 {
@@ -19,7 +20,11 @@ public static class UndoHistory
         internal readonly List<Brick> spawned = new List<Brick>();
         internal Brick trashedRoot;
         internal readonly List<Brick> trashed = new List<Brick>();
+        internal string label;
+        internal bool unbondOnUndo; // Finish Model: undo leaves every part on its own again
     }
+
+    static string Counted(int count, string noun) => count == 1 ? $"1 {noun}" : $"{count} {noun}s";
 
     static readonly List<Step> Steps = new List<Step>();
 
@@ -32,9 +37,20 @@ public static class UndoHistory
     public static void Clear() => Steps.Clear();
 
     /// <summary>Starts a step remembering where these bricks are now.</summary>
-    public static Step RecordMove(IEnumerable<Brick> bricks)
+    public static Step RecordMove(IEnumerable<Brick> bricks, string label = null)
     {
-        var step = new Step();
+        var step = new Step { label = label };
+        foreach (Brick brick in bricks)
+            AddPose(step, brick, brick.transform.parent);
+        step.label ??= $"moving {Counted(step.poses.Count, "brick")}";
+        Push(step);
+        return step;
+    }
+
+    /// <summary>Like <see cref="RecordMove"/>, but Undo unbonds these bricks instead of rejoining their bonds.</summary>
+    public static Step RecordUnbond(IEnumerable<Brick> bricks, string label)
+    {
+        var step = new Step { label = label, unbondOnUndo = true };
         foreach (Brick brick in bricks)
             AddPose(step, brick, brick.transform.parent);
         Push(step);
@@ -51,16 +67,17 @@ public static class UndoHistory
     }
 
     /// <summary>A step whose undo removes these newly created bricks.</summary>
-    public static Step RecordSpawn(IEnumerable<Brick> bricks)
+    public static Step RecordSpawn(IEnumerable<Brick> bricks, string label = null)
     {
-        var step = new Step();
+        var step = new Step { label = label };
         step.spawned.AddRange(bricks);
+        step.label ??= $"adding {Counted(step.spawned.Count, "brick")}";
         Push(step);
         return step;
     }
 
     /// <summary>The step's bricks went in the trash: undo brings them back (hidden until then).</summary>
-    public static void MarkTrashed(Step step, Brick root, IEnumerable<Brick> all)
+    public static void MarkTrashed(Step step, Brick root, IEnumerable<Brick> all, string label = null)
     {
         if (step == null)
         {
@@ -69,6 +86,7 @@ public static class UndoHistory
         }
         step.trashedRoot = root;
         step.trashed.AddRange(all);
+        step.label = label ?? $"trashing {Counted(step.trashed.Count, "part")}";
     }
 
     /// <summary>Whether the step is "this brick was just taken out of a menu".</summary>
@@ -164,17 +182,17 @@ public static class UndoHistory
             Object.DestroyImmediate(step.trashedRoot.gameObject);
     }
 
-    /// <summary>Undoes the latest step that still applies. False if there was nothing to undo.</summary>
-    public static bool Undo()
+    /// <summary>Undoes the latest step that still applies. Returns its description, or null if none did.</summary>
+    public static string Undo()
     {
         while (Steps.Count > 0)
         {
             Step step = Steps[Steps.Count - 1];
             Steps.RemoveAt(Steps.Count - 1);
             if (Apply(step))
-                return true;
+                return step.label;
         }
-        return false;
+        return null;
     }
 
     static bool Apply(Step step)
@@ -213,7 +231,7 @@ public static class UndoHistory
                 t.SetPositionAndRotation(parent.TransformPoint(position), parent.rotation * rotation);
             else
                 t.SetPositionAndRotation(position, rotation);
-            brick.RejoinBond(bond);
+            brick.RejoinBond(step.unbondOnUndo ? null : bond);
             changed = true;
         }
         return changed;

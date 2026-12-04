@@ -88,7 +88,7 @@ public class Brick : MonoBehaviour
         if (!Held.Contains(this))
             Held.Add(this);
         HideGhosts();
-        _undoStep = UndoHistory.RecordSpawn(new[] { this });
+        _undoStep = UndoHistory.RecordSpawn(new[] { this }, "taking a part from the menu");
         _spawnedFromMenu = false;
         FollowRemoteHand();
         Grabbed?.Invoke(this);
@@ -179,7 +179,9 @@ public class Brick : MonoBehaviour
     // The held brick plus everything it's carrying, each relative to where it should go back to.
     UndoHistory.Step RecordGroupForUndo()
     {
-        UndoHistory.Step step = UndoHistory.RecordMove(new[] { this });
+        int count = 1 + _carried.Count;
+        UndoHistory.Step step = UndoHistory.RecordMove(new[] { this },
+            count == 1 ? "moving 1 brick" : $"moving {count} bricks");
         foreach ((Brick brick, Transform originalParent) in _carried)
             UndoHistory.AddPose(step, brick, originalParent);
         return step;
@@ -441,11 +443,11 @@ public class Brick : MonoBehaviour
             _spawnedFromMenu = false;
             if (fromMenu)
             {
-                _undoStep = UndoHistory.RecordSpawn(new[] { this }); // undo puts it back in the menu
+                _undoStep = UndoHistory.RecordSpawn(new[] { this }, "taking a part from the menu"); // undo puts it back in the menu
             }
             else if (_articulation != null)
             {
-                _undoStep = UndoHistory.RecordMove(_articulation.MovingBricks);
+                _undoStep = UndoHistory.RecordMove(_articulation.MovingBricks, "turning a joint");
             }
             else if (fromInventory || wholeGroupGrab)
             {
@@ -456,7 +458,7 @@ public class Brick : MonoBehaviour
             }
             else
             {
-                _undoStep = UndoHistory.RecordMove(new[] { this });
+                _undoStep = UndoHistory.RecordMove(new[] { this }, "moving 1 brick");
                 LeaveBond(); // pulled off on its own
             }
             ActionLog.Lap("undo record");
@@ -562,7 +564,8 @@ public class Brick : MonoBehaviour
                 else
                 {
                     // Hidden rather than deleted, so Undo can bring it back.
-                    UndoHistory.MarkTrashed(_undoStep, this, trashed);
+                    UndoHistory.MarkTrashed(_undoStep, this, trashed,
+                        trashed.Count == 1 ? "trashing 1 part" : $"trashing {trashed.Count} parts");
                     ActionLog.Lap("mark undo");
                     gameObject.SetActive(false);
                     ActionLog.Lap("hide");

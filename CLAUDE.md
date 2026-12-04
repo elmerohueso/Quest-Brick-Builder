@@ -180,8 +180,10 @@ The owner is new to Unity, so give click-by-click editor instructions when Unity
   if available + part import + `SetData` + CREDITS.md line.
 - `PartsBin.cs`: Build It Yourself mode. A panel with one set's parts (`SetData.PartsList()`), category
   filter + pages, counts; grabbing a preview takes one; trashing a set part returns it (`Brick.Trashed`);
-  Finish Model bonds the built parts. Only on-screen previews exist as bricks. Grip-grabbing a bin
-  preview takes the whole remaining stack ("xN" label); stored at a wrist it becomes an xN slot
+  Finish Model (click twice within 3 s) bonds the built parts, and Separate Model breaks that bond again; Undo
+  reverses either. They sit side by side in a footer under the filters; Instructions sits just right of the
+  centred set name. Only on-screen previews exist as bricks. Grip-grabbing a bin preview takes the whole
+  remaining stack ("xN" label); stored at a wrist it becomes an xN slot
   (`WristInventory.Stored` + `AddLoaded`), released elsewhere the extras return to the bin.
   Save Everything during a bin build writes `0 !QUESTBRICK SET <set> BOOK <booklet> <page>` and `0 !QUESTBRICK FROMSET`
   before bin parts (`WRIST ... FROMSET` for wrist stacks); loading it calls `PartsBin.Resume` (bin minus those parts)
@@ -318,6 +320,9 @@ The owner is new to Unity, so give click-by-click editor instructions when Unity
   = spawn steps (undo deletes them, firing `Trashed` so the bin takes them back). Trashed bricks are
   deactivated, not destroyed, until their step falls out of the 30-step history. Wrist storing and set
   placement discard the step. Undo = left thumbstick click or the parts menu's Undo button (not while holding).
+  Each step has a description shown as `Undone: ...` (moving 3 bricks, taking a part from the menu, trashing
+  2 parts, copying 1 part, turning a joint, finishing the model, separating the model). Finish Model records
+  an unbond step, so Undo leaves every part on its own; Separate records the bonds first, so Undo restores them.
 - Locking, unlocking, joining and auto-lock call `UndoHistory.ForgetBricks(removed)`: a step with a hidden trashed
   model is kept (minus stale entries), other steps that reference a replaced brick are dropped whole. Only Start
   Over clears the whole history. Trashing a locked Build It Yourself body returns its `fromSet` pieces to the bin;

@@ -366,6 +366,7 @@ public class MenuButton : MonoBehaviour
 public class MenuPanel : MonoBehaviour
 {
     const float TitleHeight = 0.03f;
+    const float TitleSideMargin = 0.03f;
     const float HandleGap = 0.015f;
 
     public event Action Closed;
@@ -396,7 +397,8 @@ public class MenuPanel : MonoBehaviour
                                                               size, 0.0015f, 0.006f, MenuStyle.Panel);
         panel._background = background.GetComponent<MeshFilter>();
         panel._surfaceCollider = MenuPanelSurface.AddTo(background.gameObject, size.x, size.y, 0.004f);
-        panel._title = MenuStyle.CreateText(go.transform, title, Vector3.zero, new Vector2(size.x - 0.06f, TitleHeight * 0.7f));
+        panel._title = MenuStyle.CreateText(go.transform, title, Vector3.zero,
+                                            new Vector2(size.x - TitleSideMargin * 2f, TitleHeight * 0.7f));
         panel._closeButton = MenuButton.Create(go.transform, "Close", Vector3.zero, new Vector2(0.022f, 0.022f), MenuStyle.Close, "X");
         panel._closeButton.Clicked += panel.Close;
 
@@ -411,7 +413,26 @@ public class MenuPanel : MonoBehaviour
     /// <summary>Space below the title bar where content can go, as (top Y, height).</summary>
     public float ContentTop => Size.y * 0.5f - TitleHeight - 0.005f;
 
+    /// <summary>The title row's centre height, in panel-local coordinates.</summary>
+    public float TitleRowY => Size.y * 0.5f - TitleHeight * 0.5f - 0.003f;
+
     public void SetTitle(string title) => _title.text = title;
+
+    /// <summary>
+    /// Keeps the title centred but narrows it enough to reserve room on its right for a button.
+    /// Returns the panel-local x where the visible text ends, so the button can sit just after it.
+    /// </summary>
+    public float LayoutTitleCentered(float rightReserve)
+    {
+        float width = Mathf.Max(0.03f,
+            Mathf.Min(Size.x - TitleSideMargin * 2f, Size.x - rightReserve * 2f));
+        RectTransform rect = _title.rectTransform;
+        rect.sizeDelta = new Vector2(width, TitleHeight * 0.7f);
+        rect.localPosition = new Vector3(0f, rect.localPosition.y, rect.localPosition.z);
+        _title.alignment = TextAlignmentOptions.Center;
+        _title.ForceMeshUpdate();
+        return Mathf.Min(_title.preferredWidth, width) * 0.5f;
+    }
 
     public void SetSize(Vector2 size)
     {
@@ -421,8 +442,8 @@ public class MenuPanel : MonoBehaviour
             _border.sharedMesh = MeshBuilder.RoundedSlab(size.x + 0.006f, size.y + 0.006f, 0.0012f, 0.008f);
         if (_surfaceCollider != null)
             _surfaceCollider.size = new Vector3(size.x, size.y, 0.004f);
-        _title.rectTransform.sizeDelta = new Vector2(size.x - 0.06f, TitleHeight * 0.7f);
-        _title.transform.localPosition = new Vector3(0f, size.y * 0.5f - TitleHeight * 0.5f - 0.003f, -0.001f);
+        _title.rectTransform.sizeDelta = new Vector2(size.x - TitleSideMargin * 2f, TitleHeight * 0.7f);
+        _title.transform.localPosition = new Vector3(0f, TitleRowY, -0.001f);
         _closeButton.transform.localPosition = new Vector3(size.x * 0.5f - 0.018f, size.y * 0.5f - 0.018f, -MenuButton.Depth * 0.5f);
         _handleOffset = new Vector3(0f, -size.y * 0.5f - HandleGap, 0f);
         PlaceHandle();

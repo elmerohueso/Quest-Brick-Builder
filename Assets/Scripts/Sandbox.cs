@@ -218,22 +218,51 @@ public class Sandbox : MonoBehaviour
         };
         if (_setBuilder.IsBuilding)
             buttons.Add(("Exit Current Set", () => { _setBuilder.ExitSet(); _startMenu.Close(); }));
+        int finishIndex = -1;
         if (_partsBin.IsActive)
         {
             buttons.Add(($"Show Parts Bin  <size=70%><color=#AAB>{_partsBin.SetTitle}</color></size>",
                          () => { _startMenu.Close(); _partsBin.Show(); }));
-            buttons.Add(("Finish Model", () => { _partsBin.FinishModel(); }));
+            buttons.Add(("Finish Model", OnFinishModelClicked));
+            finishIndex = buttons.Count - 1;
+            buttons.Add(("Separate Model", () => { _partsBin.SeparateModel(); }));
             buttons.Add(("Stop Building It Yourself", () => { _partsBin.End(); ShowStartHome(); }));
         }
         buttons.Add(("Settings", ShowSettings));
         buttons.Add(("Start Over", OnStartOverClicked));
         List<MenuButton> created = FillStartMenu("Brick Builder", "The left controller's menu button brings you back here", buttons);
+        _finishModelButton = finishIndex >= 0 ? created[finishIndex] : null;
+        RefreshFinishMenuLabel();
         _startOverButton = created[created.Count - 1];
         _startOverArmedUntil = 0f;
     }
 
     MenuButton _startOverButton;
     float _startOverArmedUntil;
+    MenuButton _finishModelButton;
+    MenuButton _finishLabelButton; // the start-menu button whose label last matched _finishLabelArmed
+    bool _finishLabelArmed;
+
+    // Finish Model asks for a second click; the Parts Bin header shares the same armed state.
+    void OnFinishModelClicked()
+    {
+        if (_partsBin.ConfirmFinish())
+            _partsBin.FinishModel();
+        RefreshFinishMenuLabel();
+    }
+
+    // Only writes on a change, so it doesn't fight MarqueeText while the button is pointed at.
+    void RefreshFinishMenuLabel()
+    {
+        if (_finishModelButton == null || _finishModelButton.Label == null)
+            return;
+        bool armed = _partsBin.FinishArmed;
+        if (_finishModelButton == _finishLabelButton && armed == _finishLabelArmed)
+            return;
+        _finishLabelButton = _finishModelButton;
+        _finishLabelArmed = armed;
+        _finishModelButton.Label.text = armed ? "Click again to finish" : "Finish Model";
+    }
 
     // First click asks for confirmation; a second click within 3 seconds starts over.
     void OnStartOverClicked()
@@ -392,6 +421,8 @@ public class Sandbox : MonoBehaviour
     internal List<MenuButton> FillStartMenu(string title, string subtitle, List<(string label, System.Action onClick)> buttons)
     {
         StartMenuVersion++;
+        _finishModelButton = null;
+        _finishLabelButton = null;
         var created = new List<MenuButton>();
         const float buttonHeight = 0.028f, gap = 0.006f;
         _startMenu.ClearContent();
@@ -442,6 +473,9 @@ public class Sandbox : MonoBehaviour
             if (_startOverButton != null && _startOverButton.Label != null)
                 _startOverButton.Label.text = "Start Over";
         }
+
+        // The Finish Model confirmation times out, or was cancelled from the bin.
+        RefreshFinishMenuLabel();
 
         if (OVRInput.GetDown(OVRInput.RawButton.Y))
             TogglePartsMenu();
@@ -514,9 +548,12 @@ public class Sandbox : MonoBehaviour
     void Undo()
     {
         if (Brick.Held.Count > 0)
+        {
             ShowMessage("Let go first, then undo");
-        else
-            ShowMessage(UndoHistory.Undo() ? "Undone" : "Nothing to undo");
+            return;
+        }
+        string undone = UndoHistory.Undo();
+        ShowMessage(undone != null ? $"Undone: {undone}" : "Nothing to undo");
     }
 
     /// <summary>Whether a part is in the game (with the app or made on the headset), without loading it.</summary>
@@ -2460,7 +2497,8 @@ public class Sandbox : MonoBehaviour
                 Transform t = member.transform; // carried bricks are children of the held one
                 copies.Add(CloneBrick(member, copy.transform.TransformPoint(t.localPosition), copy.transform.rotation * t.localRotation));
             }
-            UndoHistory.RecordSpawn(copies); // undo removes the copy
+            UndoHistory.RecordSpawn(copies, // undo removes the copy
+                copies.Count == 1 ? "copying 1 part" : $"copying {copies.Count} parts");
 
             // The copy holds together like the original, including parts that don't connect by studs.
             if (copies.Count > 1)

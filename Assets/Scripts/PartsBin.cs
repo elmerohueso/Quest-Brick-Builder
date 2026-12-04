@@ -10,7 +10,8 @@ using UnityEngine;
 /// "Build It Yourself" mode: a panel holding exactly one set's parts, in their colors and quantities.
 /// Filter by category, page through, and grab a part straight out of the bin (its count goes down).
 /// Dropping one of the set's parts in the trash puts it back in the bin. "Finish Model" bonds what
-/// you've built into one model. Only the parts on screen exist as real bricks, so big sets stay light.
+/// you've built into one model, and "Separate" breaks that bond again. Only the parts on screen exist
+/// as real bricks, so big sets stay light.
 /// </summary>
 public class PartsBin : MonoBehaviour
 {
@@ -19,6 +20,11 @@ public class PartsBin : MonoBehaviour
     const float Margin = 0.01f, HeaderHeight = 0.026f, PagingHeight = 0.028f;
     const float ToggleRowHeight = 0.044f;
     const float HandFocusRadius = 0.085f;
+    const float FinishConfirmSeconds = 3f;
+    const float FooterHeight = 0.04f;
+    const float FooterButtonWidth = 0.10f;
+    const float InstructionsWidth = 0.075f;
+    const float TitleEndMargin = 0.033f;
     const string AllCategory = "All";
     const string PreviewToggleKey = "PartPreviewScale";
     const string PanelToggleKey = "PartPanelSize";
@@ -75,6 +81,10 @@ public class PartsBin : MonoBehaviour
     int _page;
     float _cellSize;
     bool _rebuildPending;
+    float _finishArmedUntil;
+    MenuButton _finishPanelButton;
+    MenuButton _finishLabelButton; // the button whose label last matched _finishLabelArmed
+    bool _finishLabelArmed;
 
     readonly List<PartPreviewSlot> _slots = new List<PartPreviewSlot>();
     readonly Dictionary<Brick, PartPreviewSlot> _brickSlots = new Dictionary<Brick, PartPreviewSlot>();
@@ -349,20 +359,100 @@ public class PartsBin : MonoBehaviour
         _built.Clear();
         _assemblyPieces.Clear();
         _pendingStacks.Clear();
+        _finishArmedUntil = 0f;
+        _finishPanelButton = null;
+        _finishLabelButton = null;
         _set = null;
+    }
+
+    /// <summary>Whether Finish Model has been armed and is waiting for its second click.</summary>
+    public bool FinishArmed => Time.time < _finishArmedUntil;
+
+    /// <summary>
+    /// First click arms Finish Model; a second click within 3 seconds goes ahead. Returns true when the
+    /// caller should call <see cref="FinishModel"/>.
+    /// </summary>
+    public bool ConfirmFinish()
+    {
+        if (_set == null)
+            return false;
+        if (FinishArmed)
+        {
+            _finishArmedUntil = 0f;
+            return true;
+        }
+        if (BuiltModel().Count == 0)
+        {
+            Sandbox.Message("Nothing built yet");
+            return false;
+        }
+        _finishArmedUntil = Time.time + FinishConfirmSeconds;
+        return false;
     }
 
     /// <summary>Bonds everything built from this set into one model.</summary>
     public void FinishModel()
     {
-        List<Brick> model = _built.Where(b => b != null && !b.IsStored && !b.IsPreview).ToList();
+        _finishArmedUntil = 0f;
+        List<Brick> model = BuiltModel();
         if (model.Count == 0)
         {
             Sandbox.Message("Nothing built yet");
             return;
         }
+
+        // Already one bond: don't leave a no-op step in Undo.
+        Brick.Bond bond = model[0].CurrentBond;
+        if (bond != null && model.All(b => b.CurrentBond == bond))
+        {
+            Sandbox.Message($"{_set.title}: already one model");
+            return;
+        }
+
+        UndoHistory.RecordUnbond(model, "finishing the model");
         Brick.BondTogether(model);
         Sandbox.Message($"{_set.title}: {model.Count} parts bonded into one model");
+    }
+
+    /// <summary>Breaks the bond Finish Model made, so every built part can be moved on its own again.</summary>
+    public void SeparateModel()
+    {
+        _finishArmedUntil = 0f; // a separate click cancels a pending finish
+        List<Brick> model = BuiltModel();
+        int separated = model.Count(b => b.CurrentBond != null);
+        if (separated == 0)
+        {
+            Sandbox.Message(model.Count == 0 ? "Nothing built yet" : "Model is already separate");
+            return;
+        }
+        UndoHistory.RecordMove(model, "separating the model");
+        foreach (Brick brick in model)
+            brick.LeaveBond();
+        Sandbox.Message($"{_set.title}: {separated} parts separated");
+    }
+
+    List<Brick> BuiltModel() =>
+        _built.Where(b => b != null && b.isActiveAndEnabled && !b.IsStored && !b.IsPreview).ToList();
+
+    void OnFinishClicked()
+    {
+        if (ConfirmFinish())
+            FinishModel();
+        RefreshFinishButton();
+    }
+
+    // The header button's own label; the start menu has a separate one in Sandbox. Only writes on a change,
+    // so it doesn't fight MarqueeText while the button is pointed at.
+    void RefreshFinishButton()
+    {
+        if (_finishPanelButton == null || _finishPanelButton.Label == null)
+            return;
+        bool armed = FinishArmed;
+        if (_finishPanelButton == _finishLabelButton && armed == _finishLabelArmed)
+            return;
+        _finishLabelButton = _finishPanelButton;
+        _finishLabelArmed = armed;
+        _finishPanelButton.Label.text = armed ? "Click again" : "Finish Model";
     }
 
     // ---------- Panel ----------
@@ -429,8 +519,8 @@ public class PartsBin : MonoBehaviour
         float gridWidth = columns * _cellSize;
         float gridHeight = HeaderHeight + rows * (_cellSize + PartPickerSettings.LabelBandHeight) + PagingHeight;
         var size = new Vector2(PartPickerSettings.BaseWidth + filtersWidth,
-                               0.04f + ToggleRowHeight + Mathf.Max(gridHeight, categoryHeight) + Margin);
-        size.y = Mathf.Max(size.y, PartPickerSettings.BaseHeight);
+                               0.04f + ToggleRowHeight + Mathf.Max(gridHeight, categoryHeight) + Margin + FooterHeight);
+        size.y = Mathf.Max(size.y, PartPickerSettings.BaseHeight + FooterHeight);
         _panel.SetSize(size);
 
         float left = -size.x * 0.5f + Margin;
@@ -439,6 +529,15 @@ public class PartsBin : MonoBehaviour
         float headingY = top - 0.008f;
         float headerTop = top - ToggleRowHeight;
         float gridLeft = left + filtersWidth + Margin;
+
+        // Instructions follows the centred set name, so short names keep it close and long ones get room.
+        float titleRight = _panel.LayoutTitleCentered(InstructionsWidth + Gap + TitleEndMargin);
+        float bookX = Mathf.Min(titleRight + Gap + InstructionsWidth * 0.5f,
+                                size.x * 0.5f - TitleEndMargin - InstructionsWidth * 0.5f);
+        MenuButton book = MenuButton.Create(_panel.Content, "Instructions",
+            new Vector3(bookX, _panel.TitleRowY, 0f), new Vector2(InstructionsWidth, 0.02f),
+            MenuStyle.Button, "Instructions");
+        book.Clicked += () => _sandbox.OpenBook(_set);
 
         // Preview scale and panel size, saved between sessions.
         float tx = gridLeft;
@@ -465,19 +564,12 @@ public class PartsBin : MonoBehaviour
                               headerTop - ButtonHeight - Gap);
         }
 
-        // Header: how many parts are left, and Finish Model.
+        // Header: how many parts are left.
         float headerY = headerTop - HeaderHeight * 0.5f;
         int remaining = _entries.Sum(e => e.remaining), total = _entries.Sum(e => e.total);
-        float textWidth = gridWidth - 0.165f; // the space left of the two header buttons
         MenuStyle.CreateText(_panel.Content, $"{remaining} of {total} parts left",
-            new Vector3(gridLeft + textWidth * 0.5f, headerY, -0.001f), new Vector2(textWidth, 0.012f),
+            new Vector3(gridLeft + gridWidth * 0.5f, headerY, -0.001f), new Vector2(gridWidth, 0.012f),
             TextAlignmentOptions.Left);
-        MenuButton finish = MenuButton.Create(_panel.Content, "Finish", new Vector3(gridLeft + gridWidth - 0.04f, headerY, 0f),
-                                              new Vector2(0.075f, 0.02f), MenuStyle.ButtonActive, "Finish Model");
-        finish.Clicked += FinishModel;
-        MenuButton book = MenuButton.Create(_panel.Content, "Instructions", new Vector3(gridLeft + gridWidth - 0.12f, headerY, 0f),
-                                            new Vector2(0.075f, 0.02f), MenuStyle.Button, "Instructions");
-        book.Clicked += () => _sandbox.OpenBook(_set);
 
         float gridTop = headerTop - HeaderHeight;
         if (shown.Count == 0 || page == null)
@@ -521,13 +613,26 @@ public class PartsBin : MonoBehaviour
 
         if (pageCount > 1)
         {
-            // Centered under the grid rather than the whole panel.
+            // Centered under the grid (and above the footer buttons).
             var holder = new GameObject("Part Pages").transform;
             holder.SetParent(_panel.Content, false);
             holder.localPosition = new Vector3(gridLeft + gridWidth * 0.5f, 0f, 0f);
-            MenuStyle.AddPagingRow(holder, -size.y * 0.5f + Margin + PagingHeight * 0.35f, gridWidth,
+            MenuStyle.AddPagingRow(holder, -size.y * 0.5f + FooterHeight + Margin + PagingHeight * 0.35f, gridWidth,
                                    _page, pageCount, p => { _page = p; Rebuild(); });
         }
+
+        // Separate Model and Finish Model, side by side at the bottom left under the filters.
+        float footerY = -size.y * 0.5f + Margin + ButtonHeight * 0.5f;
+        MenuButton separate = MenuButton.Create(_panel.Content, "Separate Model",
+            new Vector3(left + FooterButtonWidth * 0.5f, footerY, 0f),
+            new Vector2(FooterButtonWidth, ButtonHeight), MenuStyle.Button, "Separate Model");
+        separate.Clicked += SeparateModel;
+        MenuButton finish = MenuButton.Create(_panel.Content, "Finish Model",
+            new Vector3(left + FooterButtonWidth + Gap + FooterButtonWidth * 0.5f, footerY, 0f),
+            new Vector2(FooterButtonWidth, ButtonHeight), MenuStyle.ButtonActive, "Finish Model");
+        _finishPanelButton = finish;
+        finish.Clicked += OnFinishClicked;
+        RefreshFinishButton();
     }
 
     void AddToggle(string label, bool selected, float width, ref float x, float y, System.Action onClick)
@@ -779,6 +884,7 @@ public class PartsBin : MonoBehaviour
 
     void Update()
     {
+        RefreshFinishButton();
         if (_panel != null && _panel.IsOpen)
             UpdateFocus();
 
