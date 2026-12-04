@@ -524,6 +524,7 @@ public class Brick : MonoBehaviour
             if (SetBuilder.TryPlace(this))
             {
                 UndoHistory.Discard(_undoStep);
+                UndoHistory.ForgetCreated(this);
                 return;
             }
 

@@ -1593,16 +1593,20 @@ public class Sandbox : MonoBehaviour
     {
         List<Brick> model = target.WholeModel();
         List<Brick> loose = model.Where(b => !b.IsSectionLocked).ToList();
-        var removed = new List<Brick>();
+        UndoHistory.Step step = UndoHistory.BeginLock();
         if (loose.Count > 0)
         {
-            LockLoose(model, loose, automatic: false, removed: removed);
+            int locked = LockLoose(model, loose, automatic: false, step);
+            if (locked > 0)
+                UndoHistory.CommitLock(step, $"locking {Pieces(locked)}");
         }
         else if (GameSettings.CollapseLocked && model.Where(b => b.IsLockedBody).Select(b => b.Locked.unit).Distinct().Count() > 1)
         {
             // Nothing loose, but the model is several locked groups snapped together: join them first, so the whole
             // model comes along even with a one-finger grab. (Pressing X again unlocks, as usual.)
-            int groups = JoinGroups(model, removed);
+            int groups = JoinGroups(model, step);
+            if (groups > 1)
+                UndoHistory.CommitLock(step, $"joining {groups} locked groups");
             ShowMessage($"Joined {groups} locked groups into one ({Pieces(model.Sum(b => b.PieceCount))}). " +
                         "Press X again to unlock the last pieces you locked");
         }
@@ -1611,28 +1615,31 @@ public class Sandbox : MonoBehaviour
             // Everything's locked: undo the most recent lock only.
             int newest = model.Max(b => b.LockedSection);
             int total = model.Sum(b => b.PieceCount);
-            int unlocked = Unlock(model, newest, removed);
+            int unlocked = Unlock(model, newest, step);
+            if (unlocked > 0)
+                UndoHistory.CommitLock(step, $"unlocking {Pieces(unlocked)}");
             ShowMessage(unlocked == total
                 ? $"Unlocked {Pieces(unlocked)}"
                 : $"Unlocked the last {Pieces(unlocked)} ({total - unlocked} still locked)");
         }
-        // Only steps that knew about the replaced bricks are dropped; everything else stays undoable.
-        UndoHistory.ForgetBricks(removed);
     }
 
     static string Pieces(int count) => count == 1 ? "1 piece" : $"{count} pieces";
 
     // Locks a model's loose pieces as a new section. Automatic locks (see AutoLock) only speak up when the drift
     // check finds something not fully plugged in.
-    void LockLoose(List<Brick> model, List<Brick> loose, bool automatic, List<Brick> removed = null)
+    int LockLoose(List<Brick> model, List<Brick> loose, bool automatic, UndoHistory.Step step)
     {
         int section = Brick.NewestSection + 1;
         foreach (Brick brick in loose)
+        {
+            UndoHistory.NoteSection(step, brick);
             brick.SetLockedSection(section);
+        }
         int total = model.Sum(b => b.PieceCount);
         LockedBody.Drift.Clear();
         if (GameSettings.CollapseLocked)
-            Collapse(model, removed);
+            Collapse(model, step);
         string locked = automatic
             ? $"Locked {Pieces(loose.Count)} automatically. X unlocks them"
             : loose.Count == total
@@ -1649,14 +1656,15 @@ public class Sandbox : MonoBehaviour
         }
         else if (automatic)
         {
-            return;
+            return loose.Count;
         }
         ShowMessage(locked);
+        return loose.Count;
     }
 
     // Makes all of a model's locked groups one group (the biggest one's), rebuilt as one locked body.
     // Returns how many groups there were.
-    int JoinGroups(List<Brick> model, List<Brick> removed)
+    int JoinGroups(List<Brick> model, UndoHistory.Step step)
     {
         List<Brick> bodies = model.Where(b => b.IsLockedBody).ToList();
         int groups = bodies.Select(b => b.Locked.unit).Distinct().Count();
@@ -1672,8 +1680,8 @@ public class Sandbox : MonoBehaviour
             }
         }
         foreach (Brick body in bodies)
-            Remove(body, removed);
-        SpawnLockedBodies(pieces);
+            UndoHistory.Hide(step, body);
+        SpawnLockedBodies(step, pieces);
         return groups;
     }
 
@@ -1729,8 +1737,8 @@ public class Sandbox : MonoBehaviour
         _autoLockAt = float.MaxValue;
 
         var loose = new HashSet<Brick>(Brick.AllPlaced().Where(b => !b.IsSectionLocked && !b.IsLockedBody && b.part != null));
-        var removed = new List<Brick>();
-        bool any = false;
+        UndoHistory.Step step = UndoHistory.BeginLock();
+        int locked = 0;
         while (loose.Count > 0)
         {
             Brick start = loose.First();
@@ -1740,11 +1748,10 @@ public class Sandbox : MonoBehaviour
             loose.Remove(start);
             if (model.Count < 2 || modelLoose.Count == 0)
                 continue; // a piece on its own isn't part of a model yet
-            LockLoose(model, modelLoose, automatic: true, removed: removed);
-            any = true;
+            locked += LockLoose(model, modelLoose, automatic: true, step);
         }
-        if (any)
-            UndoHistory.ForgetBricks(removed);
+        if (locked > 0)
+            UndoHistory.CommitLock(step, $"auto-locking {Pieces(locked)}");
     }
 
     // Small red markers where the drift check found a stud or pin not fully in, shown for a few seconds.
@@ -1771,7 +1778,7 @@ public class Sandbox : MonoBehaviour
     // if they touch several); pieces attached to none start a new group. Locked groups never merge with each
     // other, so two of them snapped together can still be taken apart until they're unlocked. Only the
     // groups that changed are rebuilt.
-    void Collapse(List<Brick> model, List<Brick> removed = null)
+    void Collapse(List<Brick> model, UndoHistory.Step step)
     {
         List<Brick> fresh = model.Where(b => !b.IsLockedBody && b.IsSectionLocked && b.part != null).ToList();
         List<Brick> bodies = model.Where(b => b.IsLockedBody).ToList();
@@ -1819,16 +1826,16 @@ public class Sandbox : MonoBehaviour
         }
 
         foreach (Brick brick in fresh)
-            Remove(brick, removed);
+            UndoHistory.Hide(step, brick);
         foreach (Brick body in rebuilt)
-            Remove(body, removed);
-        SpawnLockedBodies(pieces);
+            UndoHistory.Hide(step, body);
+        SpawnLockedBodies(step, pieces);
     }
 
     // Turns the pieces locked in the given section back into loose bricks, which flash so you can see what
     // came loose: green for a piece on its own, yellow for pieces that came off still joined together.
     // Returns how many.
-    int Unlock(List<Brick> model, int section, List<Brick> removed = null)
+    int Unlock(List<Brick> model, int section, UndoHistory.Step step)
     {
         int unlocked = 0;
         var stay = new List<LockedBody.Piece>();
@@ -1839,6 +1846,7 @@ public class Sandbox : MonoBehaviour
             {
                 if (brick.LockedSection == section)
                 {
+                    UndoHistory.NoteSection(step, brick);
                     brick.SetLockedSection(0);
                     loose.Add(brick);
                     unlocked++;
@@ -1852,7 +1860,7 @@ public class Sandbox : MonoBehaviour
             {
                 if (piece.section == section)
                 {
-                    loose.Add(SpawnPiece(piece));
+                    loose.Add(SpawnPiece(step, piece));
                     unlocked++;
                 }
                 else
@@ -1860,9 +1868,9 @@ public class Sandbox : MonoBehaviour
                     stay.Add(piece);
                 }
             }
-            Remove(brick, removed);
+            UndoHistory.Hide(step, brick);
         }
-        SpawnLockedBodies(stay);
+        SpawnLockedBodies(step, stay);
         FlashUnlocked(loose);
         return unlocked;
     }
@@ -1874,23 +1882,26 @@ public class Sandbox : MonoBehaviour
         List<LockedBody.Piece> pieces = PiecesOf(body);
         if (pieceIndex < 0 || pieceIndex >= pieces.Count)
             return;
+        UndoHistory.Step step = UndoHistory.BeginLock();
         LockedBody.Piece chosen = pieces[pieceIndex];
-        Brick loose = SpawnPiece(chosen);
+        Brick loose = SpawnPiece(step, chosen);
         loose.LeaveBond();
         pieces.RemoveAt(pieceIndex);
-        var removed = new List<Brick>();
-        Remove(body, removed);
+        UndoHistory.Hide(step, body);
         if (pieces.Count > 0)
-            SpawnLockedBodies(pieces);
+            SpawnLockedBodies(step, pieces);
+        UndoHistory.CommitLock(step, "unlocking 1 piece");
         FlashUnlocked(new List<Brick> { loose });
-        UndoHistory.ForgetBricks(removed);
         ShowMessage($"Unlocked {Pieces(1)}");
     }
 
     // Unlocks one locked brick that isn't collapsed into a body.
     void UnlockBrick(Brick brick)
     {
+        UndoHistory.Step step = UndoHistory.BeginLock();
+        UndoHistory.NoteSection(step, brick);
         brick.SetLockedSection(0);
+        UndoHistory.CommitLock(step, "unlocking 1 piece");
         FlashUnlocked(new List<Brick> { brick });
         ShowMessage($"Unlocked {Pieces(1)}");
     }
@@ -1948,12 +1959,12 @@ public class Sandbox : MonoBehaviour
     }
 
     // Takes a brick out of the game right away (Destroy alone would leave it around until the frame ends).
-    void Remove(Brick brick, List<Brick> removed = null)
+    void Remove(Brick brick)
     {
-        removed?.Add(brick);
         _partsBin.Forget(brick);
         brick.gameObject.SetActive(false);
         Destroy(brick.gameObject);
+        UndoHistory.ForgetBricks(new[] { brick });
     }
 
     // A loose brick for a piece that's been unlocked.
@@ -1973,12 +1984,29 @@ public class Sandbox : MonoBehaviour
         return brick;
     }
 
+    // A loose brick made by a lock action: Undo destroys it again.
+    Brick SpawnPiece(UndoHistory.Step step, LockedBody.Piece piece)
+    {
+        Brick brick = SpawnPiece(piece);
+        UndoHistory.NoteCreated(step, brick);
+        return brick;
+    }
+
     /// <summary>
     /// Builds locked bodies out of pieces posed in the room: one brick per rigid group. Bodies whose pieces
     /// belonged to a bond join it (a bond that's still a saved number is left for the caller, in Locked.bonds).
     /// </summary>
     List<Brick> SpawnLockedBodies(List<LockedBody.Piece> pieces) =>
         SpawnBodies(LockedBody.Build(pieces, MenuStyle.Material, transparentMaterial));
+
+    // Bodies made by a lock action: Undo destroys them again.
+    List<Brick> SpawnLockedBodies(UndoHistory.Step step, List<LockedBody.Piece> pieces)
+    {
+        List<Brick> bodies = SpawnLockedBodies(pieces);
+        foreach (Brick body in bodies)
+            UndoHistory.NoteCreated(step, body);
+        return bodies;
+    }
 
     // A carrier brick for each built body, at its pose.
     List<Brick> SpawnBodies(List<(LockedBody body, Vector3 position, Quaternion rotation)> built)

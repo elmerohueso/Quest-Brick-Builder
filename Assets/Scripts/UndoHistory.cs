@@ -22,9 +22,32 @@ public static class UndoHistory
         internal readonly List<Brick> trashed = new List<Brick>();
         internal string label;
         internal bool unbondOnUndo; // Finish Model: undo leaves every part on its own again
+        internal bool lockChange;   // a lock/unlock: undo brings hidden objects back
+        internal readonly List<Brick> hidden = new List<Brick>();   // deactivated by the lock, reactivated by Undo
+        internal readonly List<Brick> created = new List<Brick>();  // made by the lock, destroyed by Undo
+        internal readonly List<(Brick brick, int section)> sections = new List<(Brick, int)>();
     }
 
     static string Counted(int count, string noun) => count == 1 ? $"1 {noun}" : $"{count} {noun}s";
+
+    // Reference equality: these lists can contain bricks that were just DestroyImmediate'd, and a
+    // Unity object that's being destroyed doesn't compare equal to itself the way a normal object does.
+    sealed class BrickReference : IEqualityComparer<Brick>
+    {
+        public static readonly BrickReference Instance = new BrickReference();
+        public bool Equals(Brick a, Brick b) => ReferenceEquals(a, b);
+        public int GetHashCode(Brick brick) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(brick);
+    }
+
+    static bool ContainsReference(List<Brick> bricks, Brick brick)
+    {
+        for (int i = 0; i < bricks.Count; i++)
+        {
+            if (ReferenceEquals(bricks[i], brick))
+                return true;
+        }
+        return false;
+    }
 
     static readonly List<Step> Steps = new List<Step>();
 
@@ -76,6 +99,31 @@ public static class UndoHistory
         return step;
     }
 
+    /// <summary>Starts a lock/unlock step. Note what changed, then <see cref="CommitLock"/> it.</summary>
+    public static Step BeginLock() => new Step { lockChange = true };
+
+    /// <summary>Pushes a lock/unlock step once its hidden/created objects and sections are recorded.</summary>
+    public static void CommitLock(Step step, string label)
+    {
+        if (step == null)
+            return;
+        step.label = label;
+        Push(step);
+    }
+
+    /// <summary>Remembers a brick's lock section before this step changes it.</summary>
+    public static void NoteSection(Step step, Brick brick) => step.sections.Add((brick, brick.LockedSection));
+
+    /// <summary>Keeps a brick out of the way for Undo to bring back instead of destroying it.</summary>
+    public static void Hide(Step step, Brick brick)
+    {
+        step.hidden.Add(brick);
+        brick.gameObject.SetActive(false);
+    }
+
+    /// <summary>Remembers a brick the lock created, for Undo to destroy.</summary>
+    public static void NoteCreated(Step step, Brick brick) => step.created.Add(brick);
+
     /// <summary>The step's bricks went in the trash: undo brings them back (hidden until then).</summary>
     public static void MarkTrashed(Step step, Brick root, IEnumerable<Brick> all, string label = null)
     {
@@ -95,68 +143,101 @@ public static class UndoHistory
     /// <summary>Drops a step that can't sensibly be undone (e.g. the brick went onto a wrist).</summary>
     public static void Discard(Step step)
     {
-        if (step != null)
-            Steps.Remove(step);
+        if (step == null)
+            return;
+        Forget(step);
+        Steps.Remove(step);
     }
 
     /// <summary>
-    /// Drops the steps a lock or unlock invalidated by replacing these bricks (see Sandbox.Remove).
-    /// A step that still has a hidden trashed model is kept, minus any stale entries.
+    /// Drops steps that can no longer be undone because these bricks are gone or committed elsewhere
+    /// (stored on a wrist, split as an assembly). A step that still has a hidden trashed model is kept,
+    /// minus any stale entries. Lock steps also pass their hidden originals on to older steps.
     /// </summary>
     public static void ForgetBricks(IEnumerable<Brick> bricks)
     {
         if (bricks == null)
             return;
 
-        var removed = new HashSet<Brick>();
+        var removed = new HashSet<Brick>(BrickReference.Instance);
         foreach (Brick brick in bricks)
         {
-            if (brick != null)
+            if (!ReferenceEquals(brick, null))
                 removed.Add(brick);
         }
         if (removed.Count == 0)
             return;
 
-        for (int i = Steps.Count - 1; i >= 0; i--)
+        var pending = new Queue<Brick>(removed);
+        while (pending.Count > 0)
         {
-            Step step = Steps[i];
-
-            // A trashed model is hidden, not destroyed: its step must survive so Undo can bring it back.
-            if (step.trashedRoot != null && !removed.Contains(step.trashedRoot))
+            Brick gone = pending.Dequeue();
+            for (int i = Steps.Count - 1; i >= 0; i--)
             {
-                step.poses.RemoveAll(pose => pose.brick == null || removed.Contains(pose.brick));
-                step.spawned.RemoveAll(brick => brick == null || removed.Contains(brick));
-                step.trashed.RemoveAll(brick => brick == null || removed.Contains(brick));
-                continue;
-            }
+                Step step = Steps[i];
 
-            // A normal step that references a replaced brick is dropped whole: a partial move could leave
-            // the rest of the group behind.
-            bool stale = false;
-            foreach (var pose in step.poses)
-            {
-                if (pose.brick == null || removed.Contains(pose.brick))
+                // A trashed model is hidden, not destroyed: its step must survive so Undo can bring it back.
+                if (step.trashedRoot != null && !removed.Contains(step.trashedRoot))
                 {
+                    step.poses.RemoveAll(pose => pose.brick == null || removed.Contains(pose.brick));
+                    step.spawned.RemoveAll(brick => brick == null || removed.Contains(brick));
+                    step.trashed.RemoveAll(brick => brick == null || removed.Contains(brick));
+                    continue;
+                }
+
+                // A normal step that references a replaced brick is dropped whole: a partial move could leave
+                // the rest of the group behind.
+                bool stale = ReferenceEquals(step.trashedRoot, gone) || References(step, gone);
+                if (!stale && step.poses.Count == 0 && step.spawned.Count == 0 && !step.lockChange)
                     stale = true;
-                    break;
-                }
-            }
-            if (!stale)
-            {
-                foreach (Brick brick in step.spawned)
-                {
-                    if (brick == null || removed.Contains(brick))
-                    {
-                        stale = true;
-                        break;
-                    }
-                }
-            }
 
-            if (stale || step.poses.Count == 0 && step.spawned.Count == 0)
-            {
+                if (!stale)
+                    continue;
+
                 Forget(step); // a hidden trashed root that is no longer valid must not be left behind
                 Steps.RemoveAt(i);
+                foreach (Brick hidden in step.hidden)
+                {
+                    // Undoing older steps that still point at what this lock hid can't work either.
+                    // (Compare by reference: DestroyImmediate may already have run.)
+                    if (!ReferenceEquals(hidden, null) && removed.Add(hidden))
+                        pending.Enqueue(hidden);
+                }
+            }
+        }
+    }
+
+    static bool References(Step step, Brick brick)
+    {
+        foreach (var pose in step.poses)
+        {
+            if (ReferenceEquals(pose.brick, brick))
+                return true;
+        }
+        foreach (var (kept, _) in step.sections)
+        {
+            if (ReferenceEquals(kept, brick))
+                return true;
+        }
+        return ContainsReference(step.spawned, brick)
+            || ContainsReference(step.created, brick)
+            || ContainsReference(step.hidden, brick);
+    }
+
+    /// <summary>
+    /// A lock-created brick went somewhere Undo can't recreate (e.g. onto a wrist): commit that lock,
+    /// so Undo can't destroy the stored copy, and drop what depended on the hidden originals.
+    /// </summary>
+    public static void ForgetCreated(Brick brick)
+    {
+        if (brick == null)
+            return;
+        foreach (Step step in Steps)
+        {
+            if (ContainsReference(step.created, brick))
+            {
+                ForgetBricks(new[] { brick });
+                return;
             }
         }
     }
@@ -171,15 +252,24 @@ public static class UndoHistory
         }
     }
 
-    // A step leaving the history: trashed bricks it was keeping are deleted for real.
+    // A step leaving the history: hidden bricks it was keeping are deleted for real.
     static void Forget(Step step)
     {
-        if (step.trashedRoot == null || step.trashedRoot.gameObject.activeSelf)
-            return;
+        if (step.trashedRoot != null && !step.trashedRoot.gameObject.activeSelf)
+            DestroyNow(step.trashedRoot.gameObject);
+        foreach (Brick brick in step.hidden)
+        {
+            if (brick != null && !brick.gameObject.activeSelf)
+                DestroyNow(brick.gameObject);
+        }
+    }
+
+    static void DestroyNow(GameObject go)
+    {
         if (Application.isPlaying)
-            Object.Destroy(step.trashedRoot.gameObject);
+            Object.Destroy(go);
         else
-            Object.DestroyImmediate(step.trashedRoot.gameObject);
+            Object.DestroyImmediate(go);
     }
 
     /// <summary>Undoes the latest step that still applies. Returns its description, or null if none did.</summary>
@@ -197,6 +287,36 @@ public static class UndoHistory
 
     static bool Apply(Step step)
     {
+        if (step.lockChange)
+        {
+            bool lockChanged = false;
+
+            // Destroy what the lock made, then bring back what it hid and restore the old sections.
+            foreach (Brick brick in step.created)
+            {
+                if (brick == null)
+                    continue;
+                brick.gameObject.SetActive(false);
+                DestroyNow(brick.gameObject);
+                lockChanged = true;
+            }
+            foreach (Brick brick in step.hidden)
+            {
+                if (brick == null)
+                    continue;
+                brick.gameObject.SetActive(true);
+                lockChanged = true;
+            }
+            foreach ((Brick brick, int section) in step.sections)
+            {
+                if (brick == null)
+                    continue;
+                brick.SetLockedSection(section);
+                lockChanged = true;
+            }
+            return lockChanged;
+        }
+
         bool changed = false;
 
         foreach (Brick brick in step.spawned)

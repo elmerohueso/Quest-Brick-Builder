@@ -96,5 +96,69 @@ namespace LDrawImport.Tests
             Assert.AreSame(bond, one.CurrentBond);
             Assert.AreSame(bond, two.CurrentBond);
         }
+
+        [Test]
+        public void UndoingALockBringsBackTheHiddenBrick()
+        {
+            Brick original = NewBrick("original");
+            Brick body = NewBrick("body");
+            original.SetLockedSection(3);
+
+            UndoHistory.Step step = UndoHistory.BeginLock();
+            UndoHistory.NoteSection(step, original);
+            original.SetLockedSection(4);
+            UndoHistory.Hide(step, original);
+            UndoHistory.NoteCreated(step, body);
+            UndoHistory.CommitLock(step, "locking 1 piece");
+
+            Assert.IsFalse(original.gameObject.activeSelf);
+            Assert.AreEqual("locking 1 piece", UndoHistory.Undo());
+            Assert.IsTrue(original.gameObject.activeSelf);
+            Assert.AreEqual(3, original.LockedSection);
+            Assert.IsTrue(body == null);
+        }
+
+        [Test]
+        public void StoringALockCreatedBrickCommitsTheLock()
+        {
+            Brick original = NewBrick("original");
+            Brick created = NewBrick("created");
+
+            UndoHistory.Step step = UndoHistory.BeginLock();
+            UndoHistory.Hide(step, original);
+            UndoHistory.NoteCreated(step, created);
+            UndoHistory.CommitLock(step, "unlocking 1 piece");
+
+            UndoHistory.ForgetCreated(created);
+
+            Assert.IsFalse(UndoHistory.CanUndo);
+            Assert.IsTrue(original == null);
+            Assert.IsNotNull(created);
+        }
+
+        [Test]
+        public void StoringALockCreatedBrickAlsoDropsTheLocksItCameFrom()
+        {
+            Brick original = NewBrick("original");
+            Brick middle = NewBrick("middle");
+            Brick created = NewBrick("created");
+
+            UndoHistory.Step first = UndoHistory.BeginLock();
+            UndoHistory.Hide(first, original);
+            UndoHistory.NoteCreated(first, middle);
+            UndoHistory.CommitLock(first, "unlocking 1 piece");
+
+            UndoHistory.Step second = UndoHistory.BeginLock();
+            UndoHistory.Hide(second, middle);
+            UndoHistory.NoteCreated(second, created);
+            UndoHistory.CommitLock(second, "locking 1 piece");
+
+            UndoHistory.ForgetCreated(created);
+
+            Assert.IsFalse(UndoHistory.CanUndo);
+            Assert.IsTrue(original == null);
+            Assert.IsTrue(middle == null);
+            Assert.IsNotNull(created);
+        }
     }
 }

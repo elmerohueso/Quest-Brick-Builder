@@ -96,6 +96,8 @@ Big models stay fast and solid when they're **locked**: their pieces become one 
   cancel. Release to unlock just that piece. A locked body must be put down first.
 - **Auto-lock** (on by default): pieces you've added to a model lock by themselves a few seconds after you let go.
   A piece on its own stays loose. Change the delay or switch it off in Settings.
+- **Undo** (left thumbstick click) reverses the last lock, unlock, join, or auto-lock pass: the pieces come back
+  exactly as they were.
 - **Locked groups:** two locked models snapped together stay two groups, so you can take them apart again: a
   **trigger** grab takes just the group under your finger; a **grip** takes everything. To make them one, press
   **X** on the model when nothing is loose: "Joined N locked groups into one".

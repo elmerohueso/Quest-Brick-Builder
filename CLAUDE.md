@@ -91,7 +91,7 @@ The owner is new to Unity, so give click-by-click editor instructions when Unity
   Oct 26 castle save: 3,341 locked pieces in 6 groups, so one-finger grabs left groups behind); the next X unlocks.
   Auto-lock (`Sandbox.AutoLock`, Settings: after 5 s / 15 s / Off, `GameSettings.AutoLockSeconds`): once nothing has
   been held that long, each model (2+ pieces) locks its loose pieces (`LockLoose(..., automatic)`, quiet unless the
-  drift check finds something); off during Build a Set; drops only undo steps that reference replaced bricks.
+  drift check finds something); off during Build a Set; one undo step per pass (all models it locked unlock together).
   Ghost snap searches over 4 ms are spaced out
   (`Brick._nextSearchAt`, ~25% of the time; release still searches fresh). Shadows: the Quest uses the URP package's
   default asset (2,048 px over 50 m, flickering); `Sandbox.ApplyShadows` sets 3 m at startup and Settings > Shadows
@@ -146,8 +146,8 @@ The owner is new to Unity, so give click-by-click editor instructions when Unity
   `Articulation.Classify`). `Sandbox.Collapse`/`Unlock` rebuild every body of the model on each X (a single-piece
   unlock rebuilds only the affected body; full rebuild is fine to ~1,000s of pieces, make incremental later). X on a
   held model is deferred until it's put down
-  (`_pendingLock`). Bodies can't be duplicated or stored on a wrist; trashing one hides it so Undo can restore it,
-  and lock/unlock drops only undo steps that reference replaced bricks.
+  (`_pendingLock`). Bodies can't be duplicated or stored on a wrist; trashing one hides it so Undo can restore it.
+  Lock/unlock keeps the replaced bricks/bodies inactive, so Undo restores them and older steps stay valid.
   Saves write each piece (`Locked.Explode`) with `LOCK <n>`; loading builds bodies straight from placements.
   Bodies over 150k triangles show no ghost.
 - Hidden studs: the parser tags every stud-family primitive instance (stud*/stu2*: top studs, tubes, posts) as a
@@ -323,10 +323,11 @@ The owner is new to Unity, so give click-by-click editor instructions when Unity
   Each step has a description shown as `Undone: ...` (moving 3 bricks, taking a part from the menu, trashing
   2 parts, copying 1 part, turning a joint, finishing the model, separating the model). Finish Model records
   an unbond step, so Undo leaves every part on its own; Separate records the bonds first, so Undo restores them.
-- Locking, unlocking, joining and auto-lock call `UndoHistory.ForgetBricks(removed)`: a step with a hidden trashed
-  model is kept (minus stale entries), other steps that reference a replaced brick are dropped whole. Only Start
-  Over clears the whole history. Trashing a locked Build It Yourself body returns its `fromSet` pieces to the bin;
-  Undo takes them out again.
+- Locking, unlocking, joining and auto-lock keep the pre-change bricks/bodies inactive in an undo step
+  (`UndoHistory.BeginLock`/`Hide`/`NoteCreated`/`CommitLock`). Undo destroys what the action created, reactivates
+  the originals, and restores lock sections; older steps keep pointing at the originals, so they stay undoable.
+  Auto-lock is one step per pass. Hidden objects are freed when the step leaves the 30-step history. Trashing a
+  locked Build It Yourself body returns its `fromSet` pieces to the bin; Undo takes them out again.
 
 ## Posing joints (`Articulation.cs`)
 - Links between bricks are rigid if any mated pair is quarter-turn/generic or two pairs lie on different
