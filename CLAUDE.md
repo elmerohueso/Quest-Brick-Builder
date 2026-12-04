@@ -5,7 +5,10 @@ The owner is new to Unity, so give click-by-click editor instructions when Unity
 
 ## Stack
 - Meta XR All-in-One SDK (v207): Camera Rig, Passthrough, Comprehensive Interaction Rig building blocks.
-  Thumbstick locomotion is disabled (FirstPersonLocomotor component unchecked on PlayerController).
+  There is no synthetic locomotion: `DisableLocomotion.cs` turns off every `Oculus.Interaction.Locomotion`
+  component after the scene loads. Unticking `FirstPersonLocomotor` is not enough — the rig's
+  `LocomotionEventsConnection` calls its handlers directly and still moves the player, which MRUK's world
+  lock then fights (the whole view lurches). The thumbsticks only turn held bricks.
 - MR Utility Kit (MRUK prefab in scene) for real tables/floor. Scene permission requested on startup.
 - LDraw parts library in `LDraw/ldraw/` (gitignored, ~146 MB), plus the unofficial library in `LDraw/unofficial/`
   (gitignored; `LDrawParser.FindPartFile` / `Load()` search official parts, then unofficial). Credit required: see CREDITS.md.
@@ -18,6 +21,9 @@ The owner is new to Unity, so give click-by-click editor instructions when Unity
   Each thumbstick push quarter-turns what that hand holds (`Sandbox.TurnHeldWithThumbsticks` -> `Brick.TurnInHand`:
   left/right about up, up/down about the level line across the view; re-takes the GrabFreeTransformer's offset).
   Also lets the trigger select GrabInteractors at startup.
+- `DisableLocomotion.cs`: after scene load, disables all `Oculus.Interaction.Locomotion` components (60 in the
+  current rig). The Meta locomotion event connection invokes disabled handlers directly, so unticking
+  `FirstPersonLocomotor` alone left slide/turn locomotion moving the Camera Rig under MRUK's world lock.
 - `BrickTray.cs` + `PlaceInFrontOfUser.cs`: older test helper that lays out one of each catalog part.
 - `RoomSurfaces.cs`: upward-facing MRUK plane lookup (tables, floor, ...); falls back to the floor-level tracking
   space height when the room scan has nothing there. Bricks only set down within `maxSurfaceSnap` (3 cm), else float.
