@@ -126,3 +126,10 @@ InitTestScene*.unity*
 # Release signing keys (keep them safe and private)
 *.keystore
 *.jks
+
+# Local Meta DevAgent configuration (server address/token)
+/Assets/Resources/DevAgentSettings.asset
+/Assets/Resources/DevAgentSettings.asset.meta
+
+# Local build/install/setup scripts
+/scripts/

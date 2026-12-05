@@ -174,11 +174,14 @@ public class MenuTextButton : MonoBehaviour
     public event Action Clicked;
     public TextMeshPro Label { get; private set; }
     public bool Selected { get; private set; }
+    public Color NormalColor = MenuStyle.Muted;
+    public Color SelectedColor = MenuStyle.Accent;
 
     Pointable _pointable;
     bool _hovered;
 
-    public static MenuTextButton Create(Transform parent, string text, Vector3 localPosition, Vector2 size)
+    public static MenuTextButton Create(Transform parent, string text, Vector3 localPosition, Vector2 size,
+                                       Vector2? labelSize = null)
     {
         var go = new GameObject("Heading " + text);
         go.SetActive(false);
@@ -192,7 +195,8 @@ public class MenuTextButton : MonoBehaviour
 
         var button = go.AddComponent<MenuTextButton>();
         button._pointable = pointable;
-        button.Label = MenuStyle.CreateText(go.transform, text, new Vector3(0f, 0f, -0.0008f), size);
+        button.Label = MenuStyle.CreateText(go.transform, text, new Vector3(0f, 0f, -0.0008f),
+                                            labelSize ?? size);
         pointable.Pointed += button.OnPointed;
 
         go.SetActive(true);
@@ -228,7 +232,7 @@ public class MenuTextButton : MonoBehaviour
     {
         if (Label == null)
             return;
-        Label.color = MenuStyle.Text;
+        Label.color = _hovered ? MenuStyle.Text : Selected ? SelectedColor : NormalColor;
     }
 
     void OnDestroy()
@@ -242,7 +246,7 @@ public class MenuTextButton : MonoBehaviour
 /// A 3D button you point at with the controller laser (or hand ray) and click with the trigger (or pinch).
 /// Menus face the player along their +Z axis, so buttons stick out toward -Z.
 /// </summary>
-public class MenuButton : MonoBehaviour
+public class MenuButton : MonoBehaviour, IMenuButtonView
 {
     public const float Depth = 0.0015f;
     public const float ColliderDepth = 0.004f;
@@ -259,7 +263,7 @@ public class MenuButton : MonoBehaviour
     bool _hovered;
     bool _active;
 
-    public TextMeshPro Label { get; private set; }
+    public TMP_Text Label { get; private set; }
 
     public static MenuButton Create(Transform parent, string name, Vector3 localPosition, Vector2 size, Color color, string label)
     {
@@ -376,11 +380,37 @@ public class MenuPanel : MonoBehaviour
 
     public Vector2 Size { get; private set; }
 
+    /// <summary>Optional UI Set backplate and Canvas content for prefab controls.</summary>
+    public HorizonPanelOverlay Horizon { get; private set; }
+
+    public void AttachHorizonBackplate()
+    {
+        if (Horizon == null)
+        {
+            Horizon = HorizonPanelOverlay.Attach(this);
+            if (Horizon != null)
+            {
+                Horizon.SetTitle(_title.text);
+                _title.color = new Color(1f, 1f, 1f, 0f);
+
+                // Use the same UI Set prefab close button as the Instruction Book.
+                if (_closeButton != null)
+                    _closeButton.gameObject.SetActive(false);
+                _horizonClose = HorizonButton.Create(Horizon.Canvas.transform, Horizon, HorizonButtonStyle.Destructive,
+                    "Close", new Vector3(Size.x * 0.5f - 0.018f, Size.y * 0.5f - 0.018f, 0f),
+                    new Vector2(0.022f, 0.022f), "X");
+                if (_horizonClose != null)
+                    _horizonClose.Clicked += Close;
+            }
+        }
+    }
+
     MeshFilter _background;
     MeshFilter _border;
     BoxCollider _surfaceCollider;
     TextMeshPro _title;
     MenuButton _closeButton;
+    HorizonButton _horizonClose;
     Transform _handle;
     Vector3 _handleOffset;
 
@@ -416,7 +446,21 @@ public class MenuPanel : MonoBehaviour
     /// <summary>The title row's centre height, in panel-local coordinates.</summary>
     public float TitleRowY => Size.y * 0.5f - TitleHeight * 0.5f - 0.003f;
 
-    public void SetTitle(string title) => _title.text = title;
+    public void SetTitle(string title)
+    {
+        _title.text = title;
+        if (Horizon != null)
+        {
+            Horizon.SetTitle(title);
+            _title.color = new Color(1f, 1f, 1f, 0f);
+        }
+    }
+
+    public void SetSubtitle(string subtitle)
+    {
+        if (Horizon != null)
+            Horizon.SetSubtitle(subtitle);
+    }
 
     /// <summary>
     /// Keeps the title centred but narrows it enough to reserve room on its right for a button.
@@ -445,14 +489,28 @@ public class MenuPanel : MonoBehaviour
         _title.rectTransform.sizeDelta = new Vector2(size.x - TitleSideMargin * 2f, TitleHeight * 0.7f);
         _title.transform.localPosition = new Vector3(0f, TitleRowY, -0.001f);
         _closeButton.transform.localPosition = new Vector3(size.x * 0.5f - 0.018f, size.y * 0.5f - 0.018f, -MenuButton.Depth * 0.5f);
+        if (_horizonClose != null && _horizonClose.transform is RectTransform closeRect)
+            closeRect.anchoredPosition = HorizonPanelOverlay.ToUnits(
+                new Vector2(size.x * 0.5f - 0.018f, size.y * 0.5f - 0.018f));
         _handleOffset = new Vector3(0f, -size.y * 0.5f - HandleGap, 0f);
         PlaceHandle();
+        if (Horizon != null)
+            Horizon.Resize(size);
     }
 
     public void ClearContent()
     {
         foreach (Transform child in Content)
             Destroy(child.gameObject);
+
+        if (Horizon != null)
+        {
+            foreach (Transform child in Horizon.Content)
+            {
+                child.gameObject.SetActive(false);
+                Destroy(child.gameObject);
+            }
+        }
     }
 
     /// <summary>Opens the panel at the given pose.</summary>

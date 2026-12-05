@@ -5,6 +5,7 @@ using Oculus.Interaction;
 using Oculus.Interaction.HandGrab;
 using TMPro;
 using UnityEngine;
+using UnityEngine.UI;
 
 /// <summary>
 /// "Build It Yourself" mode: a panel holding exactly one set's parts, in their colors and quantities.
@@ -25,11 +26,12 @@ public class PartsBin : MonoBehaviour
     const float FooterButtonWidth = 0.10f;
     const float InstructionsWidth = 0.075f;
     const float TitleEndMargin = 0.033f;
+    const float ModeRowHeight = 0.026f;
     const string AllCategory = "All";
     const string PreviewToggleKey = "PartPreviewScale";
     const string PanelToggleKey = "PartPanelSize";
 
-    static readonly string[] CategoryOrder = { "Brick", "Plate", "Tile", "Slope" };
+    static readonly string[] CategoryOrder = { "Brick", "Plate", "Tile", "Slope", "Baseplate" };
 
     class Entry
     {
@@ -43,7 +45,11 @@ public class PartsBin : MonoBehaviour
     MenuPanel _panel;
 
     SetData _set;
-    readonly List<Entry> _entries = new List<Entry>();
+    enum Mode { FreeBuild, SetParts }
+    Mode _mode = Mode.FreeBuild;
+    readonly List<Entry> _freeEntries = new List<Entry>();
+    readonly List<Entry> _setEntries = new List<Entry>();
+    List<Entry> _entries => _mode == Mode.FreeBuild ? _freeEntries : _setEntries;
     // The filters down the left, each switched on or off and shown as its own column when on: part types
     // ("Brick", ...) and colors ("c<code>"). Both on = parts of that type in that color; neither = everything.
     class Filter
@@ -51,6 +57,7 @@ public class PartsBin : MonoBehaviour
         public string name;          // on its toggle button
         public string allLabel;      // its "everything" row
         public string prefsKey;
+        public bool isColor;
         public System.Func<Entry, string> groupOf;
         public readonly List<string> groups = new List<string>(); // fixed order, without "All"
         public bool on;
@@ -66,24 +73,33 @@ public class PartsBin : MonoBehaviour
         }
     }
 
-    readonly Filter _type = new Filter
+    // Each mode keeps its own filters, color palette, and page. Switching away and back must
+    // restore exactly what the player was looking at.
+    class ModeView
     {
-        name = "Type", allLabel = "All Types", prefsKey = "BinFilterType", groupOf = e => e.part.Category,
-        on = PlayerPrefs.GetInt("BinFilterType", 1) == 1,
-    };
-    readonly Filter _color = new Filter
-    {
-        name = "Color", allLabel = "All Colors", prefsKey = "BinFilterColor", groupOf = e => ColorGroup(e.colorCode),
-        on = PlayerPrefs.GetInt("BinFilterColor", 0) == 1,
-    };
-    Filter[] Filters => new[] { _type, _color };
+        public readonly Filter type = new Filter
+        {
+            name = "Type", allLabel = "All Types", prefsKey = "BinFilterType", groupOf = e => e.part.Category,
+        };
+        public readonly Filter color = new Filter
+        {
+            name = "Color", allLabel = "All Colors", prefsKey = "BinFilterColor", isColor = true,
+            groupOf = e => ColorGroup(e.colorCode),
+        };
+        public Filter[] AllFilters => new[] { type, color };
+        public int page;
+        public BrickColors.Entry freeColor;
+        public int freeColorPage;
+    }
 
-    int _page;
+    readonly ModeView _freeView = new ModeView();
+    readonly ModeView _setView = new ModeView();
+    ModeView View => _mode == Mode.FreeBuild ? _freeView : _setView;
     float _cellSize;
     bool _rebuildPending;
     float _finishArmedUntil;
-    MenuButton _finishPanelButton;
-    MenuButton _finishLabelButton; // the button whose label last matched _finishLabelArmed
+    IMenuButtonView _finishPanelButton;
+    IMenuButtonView _finishLabelButton; // the button whose label last matched _finishLabelArmed
     bool _finishLabelArmed;
 
     readonly List<PartPreviewSlot> _slots = new List<PartPreviewSlot>();
@@ -104,6 +120,8 @@ public class PartsBin : MonoBehaviour
 
     /// <summary>True while a set is being built from its parts (even if the panel is hidden).</summary>
     public bool IsActive => _set != null;
+    public bool IsOpen => _panel != null && _panel.IsOpen;
+    public bool IsFreeMode => _mode == Mode.FreeBuild;
     public string SetTitle => _set != null ? _set.title : "";
     public SetData Set => _set;
 
@@ -113,7 +131,13 @@ public class PartsBin : MonoBehaviour
     public void Init(Sandbox sandbox)
     {
         _sandbox = sandbox;
+        _freeView.freeColor = BrickColors.All[Mathf.Max(0, BrickColors.IndexOfCode(sandbox.CurrentColorCode))];
+        _freeView.type.on = true;
+        _freeView.color.on = false;
+        _setView.type.on = PlayerPrefs.GetInt(_setView.type.prefsKey, 1) == 1;
+        _setView.color.on = PlayerPrefs.GetInt(_setView.color.prefsKey, 0) == 1;
         _panel = MenuPanel.Create("Parts Bin", "", new Vector2(0.3f, 0.3f), sandbox.CreateHandle());
+        _panel.AttachHorizonBackplate();
         _panel.Close();
         Brick.PreviewTaken += OnPreviewTaken;
         Brick.Trashed += OnTrashed;
@@ -184,7 +208,7 @@ public class PartsBin : MonoBehaviour
             TakePiecesExact(brick.Locked.pieces.Where(p => p.fromSet).Select(p => (p.part, p.colorCode)));
             return;
         }
-        Entry entry = _entries.Find(e => e.part == brick.part && e.colorCode == brick.colorCode);
+        Entry entry = _setEntries.Find(e => e.part == brick.part && e.colorCode == brick.colorCode);
         if (entry == null || entry.remaining == 0)
             return;
         entry.remaining--;
@@ -198,7 +222,54 @@ public class PartsBin : MonoBehaviour
     {
         End();
         _set = set;
+        _mode = Mode.SetParts;
+        int missing = LoadSetEntries(set, resetView: true);
+        Show();
+        if (missing > 0)
+            Sandbox.Message($"{missing} parts aren't available and were left out");
+    }
 
+    public void BeginFreeBuild()
+    {
+        _set = null;
+        _mode = Mode.FreeBuild;
+        LoadFreeEntries();
+        Show();
+    }
+
+    public void CloseSet()
+    {
+        if (_set == null)
+            return;
+        _set = null;
+        _mode = Mode.FreeBuild;
+        // Unload the set's inventory and tracking; the built bricks stay in the scene as normal bricks.
+        ClearBin(clearBuilt: true, clearAllEntries: true);
+        LoadFreeEntries();
+        if (_panel.IsOpen)
+            Rebuild();
+    }
+
+    void ToggleMode()
+    {
+        if (_mode == Mode.SetParts)
+        {
+            _mode = Mode.FreeBuild;
+            LoadFreeEntries();
+        }
+        else if (_set != null)
+        {
+            _mode = Mode.SetParts;
+            if (_setEntries.Count == 0)
+                LoadSetEntries(_set, resetView: false);
+        }
+        Rebuild();
+    }
+
+    int LoadSetEntries(SetData set, bool resetView)
+    {
+        ClearBin();
+        ModeView view = _setView;
         int missing = 0;
         foreach (SetData.InventoryItem item in set.PartsList())
         {
@@ -221,17 +292,70 @@ public class PartsBin : MonoBehaviour
             return byName != 0 ? byName : a.colorCode.CompareTo(b.colorCode);
         });
 
-        _type.groups.AddRange(_entries.Select(e => e.part.Category).Distinct());
+        view.type.groups.AddRange(_entries.Select(e => e.part.Category).Distinct());
         // Colors with the most parts first.
-        _color.groups.AddRange(_entries.GroupBy(e => e.colorCode).OrderByDescending(g => g.Sum(e => e.total))
-                                       .Select(g => ColorGroup(g.Key)));
-        foreach (Filter filter in Filters)
-            filter.Reset();
-        _page = 0;
+        view.color.groups.AddRange(_entries.GroupBy(e => e.colorCode).OrderByDescending(g => g.Sum(e => e.total))
+                                         .Select(g => ColorGroup(g.Key)));
+        if (resetView)
+        {
+            foreach (Filter filter in view.AllFilters)
+                filter.Reset();
+            view.page = 0;
+        }
+        return missing;
+    }
 
-        Show();
-        if (missing > 0)
-            Sandbox.Message($"{missing} parts aren't available and were left out");
+    void LoadFreeEntries()
+    {
+        ClearBin(clearBuilt: false);
+        ModeView view = _freeView;
+        foreach (BrickPartData part in _sandbox.catalog.parts)
+        {
+            if (part == null)
+                continue;
+            _entries.Add(new Entry { part = part, colorCode = view.freeColor.code, total = 0, remaining = int.MaxValue });
+        }
+
+        _entries.Sort((a, b) =>
+        {
+            int byCategory = CategoryRank(a.part.Category).CompareTo(CategoryRank(b.part.Category));
+            if (byCategory != 0)
+                return byCategory;
+            return string.CompareOrdinal(a.part.description, b.part.description);
+        });
+
+        view.type.groups.AddRange(_entries.Select(e => e.part.Category).Distinct());
+        view.type.on = true;
+        view.color.on = false;
+    }
+
+    void ClearBin(bool clearBuilt = true, bool clearAllEntries = false)
+    {
+        foreach (Brick brick in _heldStacks.Keys.ToList())
+            RemoveStack(brick);
+        ClearPreviews();
+        if (clearAllEntries)
+        {
+            _freeEntries.Clear();
+            _setEntries.Clear();
+        }
+        else
+        {
+            _entries.Clear();
+        }
+        foreach (Filter filter in clearAllEntries
+                     ? _freeView.AllFilters.Concat(_setView.AllFilters)
+                     : View.AllFilters)
+            filter.groups.Clear();
+        if (clearBuilt)
+        {
+            _built.Clear();
+            _assemblyPieces.Clear();
+        }
+        _pendingStacks.Clear();
+        _finishArmedUntil = 0f;
+        _finishPanelButton = null;
+        _finishLabelButton = null;
     }
 
     /// <summary>
@@ -257,16 +381,16 @@ public class PartsBin : MonoBehaviour
     // Counts a part as taken out of the bin. False if it isn't one of the set's parts (or none are left).
     bool TakeFromBin(BrickPartData part, int colorCode)
     {
-        if (part == null)
+        if (_set == null || part == null)
             return false;
-        Entry entry = _entries.Find(e => e.part == part && e.colorCode == colorCode && e.remaining > 0);
+        Entry entry = _setEntries.Find(e => e.part == part && e.colorCode == colorCode && e.remaining > 0);
         if (entry != null)
         {
             entry.remaining--;
             return true;
         }
 
-        entry = _entries.Find(e => e.colorCode == colorCode && e.part.IsAssembly && e.part.components.Any(c => c.partId == part.partId));
+        entry = _setEntries.Find(e => e.colorCode == colorCode && e.part.IsAssembly && e.part.components.Any(c => c.partId == part.partId));
         if (entry == null)
             return false;
         _assemblyPieces.TryGetValue(entry, out int seen);
@@ -305,7 +429,7 @@ public class PartsBin : MonoBehaviour
         bool any = false;
         foreach ((BrickPartData part, int colorCode) in pieces)
         {
-            Entry entry = _entries.Find(e => e.part == part && e.colorCode == colorCode);
+            Entry entry = _setEntries.Find(e => e.part == part && e.colorCode == colorCode);
             if (entry == null || entry.remaining >= entry.total)
                 continue;
             entry.remaining++;
@@ -321,10 +445,12 @@ public class PartsBin : MonoBehaviour
     /// </summary>
     public void TakePiecesExact(IEnumerable<(BrickPartData part, int colorCode)> pieces)
     {
+        if (_set == null)
+            return;
         bool any = false;
         foreach ((BrickPartData part, int colorCode) in pieces)
         {
-            Entry entry = _entries.Find(e => e.part == part && e.colorCode == colorCode && e.remaining > 0);
+            Entry entry = _setEntries.Find(e => e.part == part && e.colorCode == colorCode && e.remaining > 0);
             if (entry == null)
                 continue;
             entry.remaining--;
@@ -337,32 +463,40 @@ public class PartsBin : MonoBehaviour
     public void Show()
     {
         if (_set == null)
-            return;
-        (Vector3 position, Quaternion rotation) = _sandbox.InFrontOfUser(0.12f, 0.05f);
-        if (!_panel.IsOpen)
-            _panel.Open(position, rotation);
+            _mode = Mode.FreeBuild;
+        if (_entries.Count == 0)
+        {
+            if (_mode == Mode.SetParts && _set != null)
+                LoadSetEntries(_set, resetView: false);
+            else
+                LoadFreeEntries();
+        }
+        bool wasOpen = _panel.IsOpen;
         Rebuild();
+        if (!wasOpen)
+        {
+            (Vector3 position, Quaternion rotation) = _sandbox.PanelSlot(true, _panel.Size.x, 0.05f);
+            _panel.Open(position, rotation);
+        }
     }
 
     public void Hide() => _panel.Close();
 
+    public void Toggle()
+    {
+        if (IsOpen)
+            Hide();
+        else
+            Show();
+    }
+
     /// <summary>Ends the session. Bricks you've built stay where they are.</summary>
     public void End()
     {
-        foreach (Brick brick in _heldStacks.Keys.ToList())
-            RemoveStack(brick);
-        ClearPreviews();
+        ClearBin(clearBuilt: true, clearAllEntries: true);
         _panel.Close();
-        _entries.Clear();
-        foreach (Filter filter in Filters)
-            filter.groups.Clear();
-        _built.Clear();
-        _assemblyPieces.Clear();
-        _pendingStacks.Clear();
-        _finishArmedUntil = 0f;
-        _finishPanelButton = null;
-        _finishLabelButton = null;
         _set = null;
+        _mode = Mode.FreeBuild;
     }
 
     /// <summary>Whether Finish Model has been armed and is waiting for its second click.</summary>
@@ -393,6 +527,8 @@ public class PartsBin : MonoBehaviour
     /// <summary>Bonds everything built from this set into one model.</summary>
     public void FinishModel()
     {
+        if (_set == null)
+            return;
         _finishArmedUntil = 0f;
         List<Brick> model = BuiltModel();
         if (model.Count == 0)
@@ -417,6 +553,8 @@ public class PartsBin : MonoBehaviour
     /// <summary>Breaks the bond Finish Model made, so every built part can be moved on its own again.</summary>
     public void SeparateModel()
     {
+        if (_set == null)
+            return;
         _finishArmedUntil = 0f; // a separate click cancels a pending finish
         List<Brick> model = BuiltModel();
         int separated = model.Count(b => b.CurrentBond != null);
@@ -471,73 +609,126 @@ public class PartsBin : MonoBehaviour
     {
         ClearPreviews();
         _panel.ClearContent();
-        _panel.SetTitle(_set.title);
+        bool free = _mode == Mode.FreeBuild;
+        bool hasSet = _set != null;
+        ModeView view = View;
+        _panel.SetTitle(free ? "Parts Bin" : _set.title);
 
         // Used-up parts (and groups with nothing left) drop out, so what's left is easy to find.
-        List<Filter> filterColumns = Filters.Where(f => f.on).ToList();
+        // Free Build always has the Type column and a Color palette column; Set Parts uses its filters.
+        List<Filter> activeFilters = free
+            ? new List<Filter> { view.type }
+            : view.AllFilters.Where(f => f.on).ToList();
+        List<Filter> filterColumns = activeFilters;
         var columnGroups = new List<List<string>>();
         foreach (Filter filter in filterColumns)
         {
-            List<string> groups = VisibleGroups(filter);
+            List<string> groups = VisibleGroups(filter, activeFilters);
             if (!groups.Contains(filter.selected))
             {
                 filter.Reset();
-                _page = 0;
-                groups = VisibleGroups(filter);
+                view.page = 0;
+                groups = VisibleGroups(filter, activeFilters);
             }
             columnGroups.Add(groups);
         }
         // A column's choice can leave the other one's (picked earlier) with nothing: check again.
         for (int c = 0; c < filterColumns.Count; c++)
         {
-            columnGroups[c] = VisibleGroups(filterColumns[c]);
+            columnGroups[c] = VisibleGroups(filterColumns[c], activeFilters);
             if (!columnGroups[c].Contains(filterColumns[c].selected))
             {
                 filterColumns[c].Reset();
-                _page = 0;
+                view.page = 0;
             }
         }
-        List<Entry> shown = _entries.Where(e => e.remaining > 0 && Filters.All(f => f.Passes(e))).ToList();
+        List<Entry> shown = free
+            ? _entries.Where(e => view.type.Passes(e)).ToList()
+            : _entries.Where(e => e.remaining > 0 && view.AllFilters.All(f => f.Passes(e))).ToList();
         int columns = PartPickerSettings.Columns;
         int rows = PartPickerSettings.Rows;
-        float filtersWidth = filterColumns.Count == 0 ? CategoryWidth : filterColumns.Count * CategoryWidth + (filterColumns.Count - 1) * Gap;
+        float filtersWidth = free
+            ? 2f * CategoryWidth + Gap
+            : filterColumns.Count == 0 ? CategoryWidth : filterColumns.Count * CategoryWidth + (filterColumns.Count - 1) * Gap;
         int columnRows = columnGroups.Count == 0 ? 0
             : columnGroups.Max(g => Mathf.Min(g.Count, CategoriesPerPage) + (g.Count > CategoriesPerPage ? 1 : 0));
         float categoryHeight = (1 + columnRows) * (ButtonHeight + Gap);
+        float modeRow = hasSet ? ModeRowHeight : 0f;
 
         float availableWidth = PartPickerSettings.BaseWidth - Margin * 3f;
-        float availableHeight = PartPickerSettings.BaseHeight - 0.04f - Margin - ToggleRowHeight - HeaderHeight - PagingHeight;
+        float availableHeight = PartPickerSettings.BaseHeight - 0.04f - Margin - ToggleRowHeight - modeRow - HeaderHeight - PagingHeight;
         _cellSize = PartGridLayout.CellSize(availableWidth, availableHeight, columns, rows);
 
         List<PartGridLayout.Page<Entry>> pages = PartGridLayout.Paginate(shown,
             e => PartGridLayout.Footprint(e.part), PartPickerSettings.PreviewScale,
             _cellSize, columns, rows);
         int pageCount = Mathf.Max(1, pages.Count);
-        _page = Mathf.Clamp(_page, 0, pageCount - 1);
-        PartGridLayout.Page<Entry> page = pages.Count > 0 ? pages[_page] : null;
+        view.page = Mathf.Clamp(view.page, 0, pageCount - 1);
+        PartGridLayout.Page<Entry> page = pages.Count > 0 ? pages[view.page] : null;
 
         float gridWidth = columns * _cellSize;
         float gridHeight = HeaderHeight + rows * (_cellSize + PartPickerSettings.LabelBandHeight) + PagingHeight;
         var size = new Vector2(PartPickerSettings.BaseWidth + filtersWidth,
-                               0.04f + ToggleRowHeight + Mathf.Max(gridHeight, categoryHeight) + Margin + FooterHeight);
-        size.y = Mathf.Max(size.y, PartPickerSettings.BaseHeight + FooterHeight);
+                               0.04f + ToggleRowHeight + modeRow + Mathf.Max(gridHeight, categoryHeight) + Margin + FooterHeight);
+        size.y = Mathf.Max(size.y, PartPickerSettings.BaseHeight + FooterHeight + modeRow);
         _panel.SetSize(size);
 
         float left = -size.x * 0.5f + Margin;
         float top = _panel.ContentTop;
         float toggleY = top - 0.033f;
         float headingY = top - 0.008f;
-        float headerTop = top - ToggleRowHeight;
+        float headerTop = top - ToggleRowHeight - modeRow;
         float gridLeft = left + filtersWidth + Margin;
 
+        if (hasSet)
+        {
+            float modeY = top - modeRow * 0.5f;
+            float modeWidth = (filtersWidth - Gap) * 0.5f;
+            IMenuButtonView freeButton = CreateButton("Free Build",
+                new Vector3(left + modeWidth * 0.5f, modeY, 0f), new Vector2(modeWidth, ButtonHeight),
+                MenuStyle.Button, "Free Build", HorizonButtonStyle.Secondary);
+            if (freeButton is HorizonButton hbFree)
+                hbFree.SetStaticSelection(true);
+            freeButton.SetSelected(free);
+            freeButton.Clicked += () =>
+            {
+                if (_mode != Mode.FreeBuild)
+                {
+                    _mode = Mode.FreeBuild;
+                    LoadFreeEntries();
+                    Rebuild();
+                }
+            };
+
+            IMenuButtonView setButton = CreateButton("Set Parts",
+                new Vector3(left + modeWidth + Gap + modeWidth * 0.5f, modeY, 0f), new Vector2(modeWidth, ButtonHeight),
+                MenuStyle.Button, "Set Parts", HorizonButtonStyle.Secondary);
+            if (setButton is HorizonButton hbSet)
+                hbSet.SetStaticSelection(true);
+            setButton.SetSelected(!free);
+            setButton.Clicked += () =>
+            {
+                if (_mode != Mode.SetParts)
+                {
+                    _mode = Mode.SetParts;
+                    if (_setEntries.Count == 0)
+                        LoadSetEntries(_set, resetView: false);
+                    Rebuild();
+                }
+            };
+        }
+
         // Instructions follows the centred set name, so short names keep it close and long ones get room.
-        float titleRight = _panel.LayoutTitleCentered(InstructionsWidth + Gap + TitleEndMargin);
-        float bookX = Mathf.Min(titleRight + Gap + InstructionsWidth * 0.5f,
-                                size.x * 0.5f - TitleEndMargin - InstructionsWidth * 0.5f);
-        MenuButton book = MenuButton.Create(_panel.Content, "Instructions",
-            new Vector3(bookX, _panel.TitleRowY, 0f), new Vector2(InstructionsWidth, 0.02f),
-            MenuStyle.Button, "Instructions");
-        book.Clicked += () => _sandbox.OpenBook(_set);
+        if (!free)
+        {
+            float titleRight = _panel.LayoutTitleCentered(InstructionsWidth + Gap + TitleEndMargin);
+            float bookX = Mathf.Min(titleRight + Gap + InstructionsWidth * 0.5f,
+                                    size.x * 0.5f - TitleEndMargin - InstructionsWidth * 0.5f);
+            IMenuButtonView book = CreateButton("Instructions",
+                new Vector3(bookX, _panel.TitleRowY, 0f), new Vector2(InstructionsWidth, 0.02f),
+                MenuStyle.Button, "Instructions", HorizonButtonStyle.Secondary);
+            book.Clicked += () => _sandbox.OpenBook(_set);
+        }
 
         // Preview scale and panel size, saved between sessions.
         float tx = gridLeft;
@@ -557,24 +748,38 @@ public class PartsBin : MonoBehaviour
         AddHeading("Preview Size", previewStart, previewEnd, headingY);
         AddHeading("Panel Size", panelStart, panelEnd, headingY);
 
-        BuildFilterToggles(left, filtersWidth, headerTop - ButtonHeight * 0.5f);
+        if (free)
+        {
+            AddHeading("Type", left, left + CategoryWidth, headerTop - ButtonHeight * 0.5f);
+            AddHeading("Color", left + CategoryWidth + Gap, left + 2f * CategoryWidth + Gap,
+                       headerTop - ButtonHeight * 0.5f);
+        }
+        else
+        {
+            BuildFilterToggles(left, filtersWidth, headerTop - ButtonHeight * 0.5f, view);
+        }
+
         for (int c = 0; c < filterColumns.Count; c++)
         {
             BuildFilterColumn(filterColumns[c], columnGroups[c], left + c * (CategoryWidth + Gap) + CategoryWidth * 0.5f,
-                              headerTop - ButtonHeight - Gap);
+                              headerTop - ButtonHeight - Gap, view);
         }
+        if (free)
+            BuildFreeColorColumn(left + CategoryWidth + Gap + CategoryWidth * 0.5f, headerTop - ButtonHeight - Gap, view);
 
         // Header: how many parts are left.
         float headerY = headerTop - HeaderHeight * 0.5f;
-        int remaining = _entries.Sum(e => e.remaining), total = _entries.Sum(e => e.total);
-        MenuStyle.CreateText(_panel.Content, $"{remaining} of {total} parts left",
+        string headerText = free
+            ? $"{shown.Count} parts"
+            : $"{_entries.Sum(e => e.remaining)} of {_entries.Sum(e => e.total)} parts left";
+        MenuStyle.CreateText(_panel.Content, headerText,
             new Vector3(gridLeft + gridWidth * 0.5f, headerY, -0.001f), new Vector2(gridWidth, 0.012f),
             TextAlignmentOptions.Left);
 
         float gridTop = headerTop - HeaderHeight;
         if (shown.Count == 0 || page == null)
         {
-            MenuStyle.CreateText(_panel.Content, "Every part has been used!",
+            MenuStyle.CreateText(_panel.Content, free ? "No parts in this category" : "Every part has been used!",
                 new Vector3(gridLeft + gridWidth * 0.5f, gridTop - _cellSize * 0.5f, -0.001f),
                 new Vector2(gridWidth - 0.02f, 0.016f));
         }
@@ -600,13 +805,15 @@ public class PartsBin : MonoBehaviour
                 _slots.Add(slot);
                 _brickSlots[brick] = slot;
 
-                // Quantity first, so it still shows when a long name is cut off.
-                string count = entry.remaining > 0
-                    ? $"<color=#50D2FF>{entry.remaining}x</color>"
-                    : "<color=#777>0x</color>";
                 var labelCenter = new Vector3(centerX,
                     rowTop - spanHeight - PartPickerSettings.LabelBandHeight * 0.5f, -0.001f);
-                MenuStyle.CreatePartLabel(_panel.Content, $"{count} {entry.part.ShortName}",
+                string partName = entry.part.Category == "Baseplate" ? entry.part.description : entry.part.ShortName;
+                string label = free
+                    ? partName
+                    : (entry.remaining > 0
+                        ? $"<color=#50D2FF>{entry.remaining}x</color> {partName}"
+                        : $"<color=#777>0x</color> {partName}");
+                MenuStyle.CreatePartLabel(_panel.Content, label,
                     labelCenter, new Vector2(spanWidth - 0.004f, PartPickerSettings.LabelBandHeight - 0.002f));
             }
         }
@@ -614,49 +821,163 @@ public class PartsBin : MonoBehaviour
         if (pageCount > 1)
         {
             // Centered under the grid (and above the footer buttons).
-            var holder = new GameObject("Part Pages").transform;
-            holder.SetParent(_panel.Content, false);
-            holder.localPosition = new Vector3(gridLeft + gridWidth * 0.5f, 0f, 0f);
-            MenuStyle.AddPagingRow(holder, -size.y * 0.5f + FooterHeight + Margin + PagingHeight * 0.35f, gridWidth,
-                                   _page, pageCount, p => { _page = p; Rebuild(); });
+            AddPagingRow(gridLeft + gridWidth * 0.5f,
+                         -size.y * 0.5f + FooterHeight + Margin + PagingHeight * 0.35f,
+                         gridWidth, view.page, pageCount, p => { view.page = p; Rebuild(); });
         }
 
-        // Separate Model and Finish Model, side by side at the bottom left under the filters.
+        // Footer: Build a Set when there is no set, Close Set when there is one.
+        // Finish/Separate live on the Start menu.
         float footerY = -size.y * 0.5f + Margin + ButtonHeight * 0.5f;
-        MenuButton separate = MenuButton.Create(_panel.Content, "Separate Model",
-            new Vector3(left + FooterButtonWidth * 0.5f, footerY, 0f),
-            new Vector2(FooterButtonWidth, ButtonHeight), MenuStyle.Button, "Separate Model");
-        separate.Clicked += SeparateModel;
-        MenuButton finish = MenuButton.Create(_panel.Content, "Finish Model",
-            new Vector3(left + FooterButtonWidth + Gap + FooterButtonWidth * 0.5f, footerY, 0f),
-            new Vector2(FooterButtonWidth, ButtonHeight), MenuStyle.ButtonActive, "Finish Model");
-        _finishPanelButton = finish;
-        finish.Clicked += OnFinishClicked;
-        RefreshFinishButton();
+        if (hasSet)
+        {
+            IMenuButtonView closeSet = CreateButton("Close Set",
+                new Vector3(left + FooterButtonWidth * 0.5f, footerY, 0f),
+                new Vector2(FooterButtonWidth, ButtonHeight), MenuStyle.Button, "Close Set",
+                HorizonButtonStyle.Secondary);
+            closeSet.Clicked += CloseSet;
+        }
+        else
+        {
+            IMenuButtonView loadSet = CreateButton("Build a Set",
+                new Vector3(left + FooterButtonWidth * 0.5f, footerY, 0f),
+                new Vector2(FooterButtonWidth, ButtonHeight), MenuStyle.Button, "Build a Set",
+                HorizonButtonStyle.Secondary);
+            loadSet.Clicked += () => _sandbox.OpenBuildYourself();
+        }
+    }
+
+    IMenuButtonView CreateButton(string name, Vector3 position, Vector2 size, Color color, string label,
+                                 HorizonButtonStyle horizonStyle)
+    {
+        if (_panel.Horizon != null)
+            return HorizonButton.Create(_panel.Horizon.Content, _panel.Horizon, horizonStyle, name, position, size, label);
+        return MenuButton.Create(_panel.Content, name, position, size, color, label);
+    }
+
+    static void AddCanvasSwatch(Transform parent, Color color)
+    {
+        var go = new GameObject("Swatch", typeof(RectTransform), typeof(Image));
+        go.transform.SetParent(parent, false);
+        var rect = go.GetComponent<RectTransform>();
+        rect.anchorMin = rect.anchorMax = new Vector2(0f, 0.5f);
+        rect.pivot = new Vector2(0f, 0.5f);
+        rect.anchoredPosition = new Vector2(10f, 0f);
+        rect.sizeDelta = new Vector2(14f, 14f);
+
+        var image = go.GetComponent<Image>();
+        image.color = color;
+        image.raycastTarget = false;
     }
 
     void AddToggle(string label, bool selected, float width, ref float x, float y, System.Action onClick)
     {
-        MenuButton button = MenuButton.Create(_panel.Content, label, new Vector3(x + width * 0.5f, y, 0f),
-                                              new Vector2(width, 0.02f), MenuStyle.Button, label);
+        IMenuButtonView button = CreateButton(label, new Vector3(x + width * 0.5f, y, 0f),
+                                              new Vector2(width, 0.02f), MenuStyle.Button, label,
+                                              HorizonButtonStyle.Secondary);
+        if (button is HorizonButton horizonButton)
+            horizonButton.SetStaticSelection(true);
         button.SetSelected(selected);
         button.Clicked += onClick;
         x += width + 0.004f;
     }
 
-    void AddHeading(string text, float start, float end, float y)
+    void AddPagingRow(float centerX, float y, float width, int page, int pageCount, System.Action<int> showPage,
+                      float pageFontSize = 14f)
+    {
+        if (_panel.Horizon == null)
+        {
+            var holder = new GameObject("Pages").transform;
+            holder.SetParent(_panel.Content, false);
+            holder.localPosition = new Vector3(centerX, 0f, 0f);
+            MenuStyle.AddPagingRow(holder, y, width, page, pageCount, showPage);
+            return;
+        }
+
+        _panel.Horizon.AddText("Page", $"{page + 1} / {pageCount}",
+            new Vector2(centerX, y), new Vector2(0.05f, 0.012f), pageFontSize,
+            TextAlignmentOptions.Center, MenuStyle.Muted);
+
+        const float buttonWidth = 0.035f, height = 0.02f;
+        if (page > 0)
+        {
+            IMenuButtonView prev = CreateButton("Previous",
+                new Vector3(centerX - width * 0.5f + buttonWidth * 0.5f, y, 0f),
+                new Vector2(buttonWidth, height), MenuStyle.Button, "<", HorizonButtonStyle.Secondary);
+            prev.Clicked += () => showPage(page - 1);
+        }
+        if (page < pageCount - 1)
+        {
+            IMenuButtonView next = CreateButton("Next",
+                new Vector3(centerX + width * 0.5f - buttonWidth * 0.5f, y, 0f),
+                new Vector2(buttonWidth, height), MenuStyle.Button, ">", HorizonButtonStyle.Secondary);
+            next.Clicked += () => showPage(page + 1);
+        }
+    }
+
+    void AddHeading(string text, float start, float end, float y, Color? color = null)
     {
         TextMeshPro label = MenuStyle.CreateText(_panel.Content, text,
             new Vector3((start + end) * 0.5f, y, -0.001f), new Vector2(end - start, 0.01f));
-        label.color = MenuStyle.Muted;
+        label.color = color ?? MenuStyle.Muted;
+    }
+
+    void BuildFreeColorColumn(float x, float top, ModeView view)
+    {
+        int pageCount = Mathf.Max(1, Mathf.CeilToInt(BrickColors.All.Length / (float)CategoriesPerPage));
+        view.freeColorPage = Mathf.Clamp(view.freeColorPage, 0, pageCount - 1);
+
+        float y = top - ButtonHeight * 0.5f;
+        foreach (BrickColors.Entry color in BrickColors.All.Skip(view.freeColorPage * CategoriesPerPage)
+                                                              .Take(CategoriesPerPage))
+        {
+            IMenuButtonView button = CreateButton("c" + color.code, new Vector3(x, y, 0f),
+                                                  new Vector2(CategoryWidth, ButtonHeight), MenuStyle.Button,
+                                                  color.name, HorizonButtonStyle.Secondary);
+            if (button is HorizonButton horizonButton)
+            {
+                horizonButton.SetStaticSelection(true);
+                AddCanvasSwatch(horizonButton.transform, color.color);
+                horizonButton.SetLabelLeftPadding(24f);
+            }
+            else
+            {
+                float chip = ButtonHeight * 0.6f;
+                MenuStyle.CreateBox(button.transform, "Swatch",
+                    new Vector3(-CategoryWidth * 0.5f + chip * 0.5f + 0.003f, 0f, -MenuButton.Depth * 0.5f - 0.0004f),
+                    new Vector3(chip, chip, 0.0005f), color.color);
+                RectTransform rect = button.Label.rectTransform;
+                rect.sizeDelta = new Vector2(rect.sizeDelta.x - chip - 0.004f, rect.sizeDelta.y);
+                rect.localPosition += new Vector3((chip + 0.004f) * 0.5f, 0f, 0f);
+            }
+            button.SetSelected(color.code == view.freeColor.code);
+            button.Clicked += () =>
+            {
+                view.freeColor = color;
+                foreach (Entry entry in _entries)
+                    entry.colorCode = color.code;
+                view.page = 0;
+                Rebuild();
+            };
+            y -= ButtonHeight + Gap;
+        }
+
+        if (pageCount > 1)
+        {
+            AddPagingRow(x, top - CategoriesPerPage * (ButtonHeight + Gap) - ButtonHeight * 0.5f,
+                         CategoryWidth, view.freeColorPage, pageCount,
+                         p => { view.freeColorPage = p; Rebuild(); }, 11f);
+        }
     }
 
     // "All" plus every group of this filter that still has parts left among those the other filters let through.
-    List<string> VisibleGroups(Filter filter)
+    List<string> VisibleGroups(Filter filter, IReadOnlyList<Filter> activeFilters)
     {
         var groups = new List<string> { AllCategory };
+        bool free = _mode == Mode.FreeBuild;
         var left = new HashSet<string>(_entries
-            .Where(e => e.remaining > 0 && Filters.All(f => f == filter || f.Passes(e)))
+            .Where(e => (free || e.remaining > 0) &&
+                        activeFilters.All(f => f == filter || f.Passes(e)))
             .Select(filter.groupOf));
         groups.AddRange(filter.groups.Where(left.Contains));
         return groups;
@@ -665,16 +986,18 @@ public class PartsBin : MonoBehaviour
     static string ColorGroup(int colorCode) => "c" + colorCode;
 
     // The Type and Color switches across the top of the filter columns.
-    void BuildFilterToggles(float left, float width, float y)
+    void BuildFilterToggles(float left, float width, float y, ModeView view)
     {
-        Filter[] filters = Filters;
+        Filter[] filters = view.AllFilters;
         float buttonWidth = (width - Gap * (filters.Length - 1)) / filters.Length;
         for (int i = 0; i < filters.Length; i++)
         {
             Filter filter = filters[i];
             MenuTextButton toggle = MenuTextButton.Create(_panel.Content, filter.name,
                 new Vector3(left + i * (buttonWidth + Gap) + buttonWidth * 0.5f, y, 0f),
-                new Vector2(buttonWidth, ButtonHeight));
+                new Vector2(buttonWidth, ButtonHeight), new Vector2(buttonWidth, 0.01f));
+            toggle.NormalColor = MenuStyle.Muted;
+            toggle.SelectedColor = MenuStyle.Muted;
             toggle.SetSelected(filter.on);
             toggle.Clicked += () =>
             {
@@ -682,13 +1005,13 @@ public class PartsBin : MonoBehaviour
                 filter.Reset();
                 PlayerPrefs.SetInt(filter.prefsKey, filter.on ? 1 : 0);
                 PlayerPrefs.Save();
-                _page = 0;
+                view.page = 0;
                 Rebuild();
             };
         }
     }
 
-    void BuildFilterColumn(Filter filter, List<string> groups, float x, float top)
+    void BuildFilterColumn(Filter filter, List<string> groups, float x, float top, ModeView view)
     {
         int pageCount = Mathf.Max(1, Mathf.CeilToInt(groups.Count / (float)CategoriesPerPage));
         filter.page = Mathf.Clamp(filter.page, 0, pageCount - 1);
@@ -700,7 +1023,7 @@ public class PartsBin : MonoBehaviour
             Color? swatch = null;
             if (group == AllCategory)
                 label = filter.allLabel;
-            else if (filter == _color)
+            else if (filter.isColor)
             {
                 int code = int.Parse(group.Substring(1));
                 label = LDrawColors.TryGet(code, out Color color, out string name) ? name : $"Color {code}";
@@ -709,31 +1032,39 @@ public class PartsBin : MonoBehaviour
             else
                 label = Sandbox.Plural(group);
 
-            MenuButton button = MenuButton.Create(_panel.Content, group, new Vector3(x, y, 0f),
-                                                  new Vector2(CategoryWidth, ButtonHeight), MenuStyle.Button, label);
+            IMenuButtonView button = CreateButton(group, new Vector3(x, y, 0f),
+                                                  new Vector2(CategoryWidth, ButtonHeight), MenuStyle.Button, label,
+                                                  HorizonButtonStyle.Secondary);
+            if (button is HorizonButton filterButton)
+                filterButton.SetStaticSelection(true);
             if (swatch.HasValue)
             {
-                // A chip of the color on the button's left, with the name moved over to make room.
-                float chip = ButtonHeight * 0.6f;
-                MenuStyle.CreateBox(button.transform, "Swatch",
-                    new Vector3(-CategoryWidth * 0.5f + chip * 0.5f + 0.003f, 0f, -MenuButton.Depth * 0.5f - 0.0004f),
-                    new Vector3(chip, chip, 0.0005f), swatch.Value);
-                RectTransform rect = button.Label.rectTransform;
-                rect.sizeDelta = new Vector2(rect.sizeDelta.x - chip - 0.004f, rect.sizeDelta.y);
-                rect.localPosition += new Vector3((chip + 0.004f) * 0.5f, 0f, 0f);
+                if (button is HorizonButton horizonButton)
+                {
+                    AddCanvasSwatch(horizonButton.transform, swatch.Value);
+                    horizonButton.SetLabelLeftPadding(24f);
+                }
+                else
+                {
+                    // A chip of the color on the button's left, with the name moved over to make room.
+                    float chip = ButtonHeight * 0.6f;
+                    MenuStyle.CreateBox(button.transform, "Swatch",
+                        new Vector3(-CategoryWidth * 0.5f + chip * 0.5f + 0.003f, 0f, -MenuButton.Depth * 0.5f - 0.0004f),
+                        new Vector3(chip, chip, 0.0005f), swatch.Value);
+                    RectTransform rect = button.Label.rectTransform;
+                    rect.sizeDelta = new Vector2(rect.sizeDelta.x - chip - 0.004f, rect.sizeDelta.y);
+                    rect.localPosition += new Vector3((chip + 0.004f) * 0.5f, 0f, 0f);
+                }
             }
             button.SetSelected(group == filter.selected);
-            button.Clicked += () => { filter.selected = group; _page = 0; Rebuild(); };
+            button.Clicked += () => { filter.selected = group; view.page = 0; Rebuild(); };
             y -= ButtonHeight + Gap;
         }
 
         if (pageCount > 1)
         {
-            var holder = new GameObject(filter.name + " Pages").transform;
-            holder.SetParent(_panel.Content, false);
-            holder.localPosition = new Vector3(x, 0f, 0f);
-            MenuStyle.AddPagingRow(holder, top - CategoriesPerPage * (ButtonHeight + Gap) - ButtonHeight * 0.5f,
-                                   CategoryWidth, filter.page, pageCount, p => { filter.page = p; Rebuild(); });
+            AddPagingRow(x, top - CategoriesPerPage * (ButtonHeight + Gap) - ButtonHeight * 0.5f,
+                         CategoryWidth, filter.page, pageCount, p => { filter.page = p; Rebuild(); }, 11f);
         }
     }
 
@@ -751,6 +1082,14 @@ public class PartsBin : MonoBehaviour
 
         if (entry == null)
             return;
+
+        if (_mode == Mode.FreeBuild)
+        {
+            if (_panel.IsOpen)
+                Rebuild();
+            return;
+        }
+
         entry.remaining--;
         _built.Add(brick);
 
@@ -770,7 +1109,22 @@ public class PartsBin : MonoBehaviour
 
     void OnSlotSelected(PartPreviewSlot slot, bool wholeGroupGrab, PointerEvent evt)
     {
-        if (!(slot != null && slot.Data is Entry entry) || entry.remaining <= 0)
+        if (!(slot != null && slot.Data is Entry entry))
+            return;
+
+        if (_mode == Mode.FreeBuild)
+        {
+            Brick free = _sandbox.SpawnBrickWithColorCode(entry.part, _freeView.freeColor.code);
+            free.IsPreview = false;
+            free.MarkSpawnedFromMenu();
+            free.transform.SetPositionAndRotation(slot.Preview.transform.position, slot.Preview.transform.rotation);
+            free.transform.localScale = Vector3.one;
+            StartCoroutine(ZipToHand(free, evt));
+            Rebuild();
+            return;
+        }
+
+        if (entry.remaining <= 0)
             return;
 
         int count = wholeGroupGrab ? entry.remaining : 1;
@@ -956,7 +1310,7 @@ public class PartsBin : MonoBehaviour
         }
         if (!_built.Remove(brick))
             return;
-        Entry entry = _entries.Find(e => e.part == brick.part && e.colorCode == brick.colorCode);
+        Entry entry = _setEntries.Find(e => e.part == brick.part && e.colorCode == brick.colorCode);
         if (entry == null)
             return;
 
